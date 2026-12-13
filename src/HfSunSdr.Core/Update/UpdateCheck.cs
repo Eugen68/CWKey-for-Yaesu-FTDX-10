@@ -22,7 +22,7 @@ namespace HfSunSdr.Update
     public static class UpdateCheck
     {
         /// <summary>Le release di questa versione (YO9VA): quelle del CWKey ufficiale la sostituirebbero.</summary>
-        public const string Repo = "Eugen68/CWKey";
+        public const string Repo = "Eugen68/CWKey-for-Yaesu-FTDX-10";
         /// <summary>Il progetto originale di IZ0JNY (sostenitori, pagina del progetto).</summary>
         public const string UpstreamRepo = "IZ0JNY/CWKey";
         public const string LatestApi = "https://api.github.com/repos/" + Repo + "/releases/latest";

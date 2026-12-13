@@ -14,9 +14,9 @@ AppName=CWKey-YO9VA
 AppVersion={#MyVersion}
 AppVerName=CWKey-YO9VA {#MyVersion}
 AppPublisher=YO9VA (CWKey: IZ0JNY)
-AppPublisherURL=https://github.com/Eugen68/CWKey
-AppSupportURL=https://github.com/Eugen68/CWKey/issues
-AppUpdatesURL=https://github.com/Eugen68/CWKey/releases
+AppPublisherURL=https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10
+AppSupportURL=https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10/issues
+AppUpdatesURL=https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10/releases
 DefaultDirName={autopf}\CWKey-YO9VA
 ; AppId e cartella propri: si installa accanto al CWKey ufficiale senza toccarlo
 UsePreviousAppDir=no

@@ -1,6 +1,6 @@
 # CWKey-YO9VA
 
-**[⬇ Download the latest CWKey-YO9VA for Windows](https://github.com/Eugen68/CWKey/releases/latest)** · based on [CWKey by IZ0JNY](https://github.com/IZ0JNY/CWKey)
+**[⬇ Download the latest CWKey-YO9VA for Windows](https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10/releases/latest)** · based on [CWKey by IZ0JNY](https://github.com/IZ0JNY/CWKey)
 
 CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an **SDRplay RSP** (RSP1A, RSP1B, RSPdx…) on the radio's RF tap. It keeps everything CWKey does (DeepCW decoder, skimmer, keyer, Log4OM, DX cluster) and adds:
 
@@ -21,7 +21,7 @@ CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an *
 
 ## Install
 
-Windows 10/11, 64 bit. From [Releases](https://github.com/Eugen68/CWKey/releases/latest):
+Windows 10/11, 64 bit. From [Releases](https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10/releases/latest):
 
 - `CWKey-YO9VA-<version>-Setup.exe`: the installer. Windows warns that it is not signed: «More info» › «Run anyway».
 - `CWKey-YO9VA-<version>-win-x64.zip`: unzip anywhere and run `CWKey.exe`.
