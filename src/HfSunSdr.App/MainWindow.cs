@@ -56,6 +56,9 @@ namespace HfSunSdr.App
         /// <summary>È la stazione scritta in «DX Track»: il nominativo lampeggia.</summary>
         public bool IsDx { get; set; }
         public IBrush NormalBrush { get; set; } = Brushes.Gold;
+        private IBrush _rowBrush = Brushes.Transparent;
+        /// <summary>Fondo della riga: chiaro quando il mouse è sulla sua tacca nella striscia della banda.</summary>
+        public IBrush RowBrush { get => _rowBrush; set { if (ReferenceEquals(_rowBrush, value)) return; _rowBrush = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowBrush))); } }
         public event PropertyChangedEventHandler? PropertyChanged;
         private void Set(ref string f, string v, string n)
         {
@@ -508,6 +511,11 @@ namespace HfSunSdr.App
                 };
                 g.ContextMenu = menu;
                 g.Background = Brushes.Transparent;   // il clic destro arriva anche negli spazi vuoti della riga
+                g.Bind(Panel.BackgroundProperty, new Binding("RowBrush"));   // chiaro col mouse sulla tacca nella striscia
+                // mouse sulla riga: triangolo verde sotto la sua stazione nella striscia della banda
+                // e se la striscia è ingrandita e la stazione è fuori vista, la striscia scorre fino a lei
+                g.PointerEntered += (_, _) => { if (g.DataContext is SkimmerRow row) { if (_stripMark != null) _stripMark.MarkHz = row.FrequencyHz; _strip.Reveal(row.FrequencyHz); } };
+                g.PointerExited += (_, _) => { if (_stripMark != null) _stripMark.MarkHz = 0; _strip.Reveal(0); };
                 return g;
             });
             list.DoubleTapped += (_, _) => { if (list.SelectedItem is SkimmerRow r) OpenFromSkimmer(r); };
@@ -593,6 +601,10 @@ namespace HfSunSdr.App
             DockPanel.SetDock(_info599, Dock.Top);
             sp.Children.Add(skBar);
             sp.Children.Add(_strip);
+            // sotto la striscia: triangolo verde sotto la stazione su cui c'è il mouse nell'elenco (fa anche da spazio)
+            _stripMark = new StripMarker(_strip) { Margin = new Thickness(0, 2, 0, 4) };
+            DockPanel.SetDock(_stripMark, Dock.Top);
+            sp.Children.Add(_stripMark);
             sp.Children.Add(_info599);
             _info599.IsVisible = false;
             ToolTip.SetTip(_info599, Lang.T("Ultimi due 599 del DX: frequenze, distanza tra loro e direzione. Con tre o più 599 riconosce lo schema (fisso, sale, scende, avanti e indietro) e indica con la freccia azzurra vuota dove probabilmente ascolterà dopo. Clic: la trasmissione (VFO B, split) va lì", "The DX's last two 599s: frequencies, spacing and direction. With three or more 599s it recognises the pattern (fixed, going up, going down, back and forth) and shows with the empty cyan arrow where it will probably listen next. Click: transmit (VFO B, split) goes there", "Los dos últimos 599 del DX: frecuencias, separación y dirección. Con tres o más 599 reconoce el patrón (fijo, subiendo, bajando, adelante y atrás) y muestra con la flecha cian vacía dónde escuchará probablemente después. Clic: la transmisión (VFO B, split) va allí", "Les deux derniers 599 du DX : fréquences, écart et direction. Avec trois 599 ou plus il reconnaît le schéma (fixe, en montée, en descente, aller-retour) et montre avec la flèche cyan vide où il écoutera probablement ensuite. Clic : l'émission (VFO B, split) y va", "Два последних 599 у DX: частоты, разнос и направление. При трёх и более 599 распознаёт схему (на месте, вверх, вниз, туда-обратно) и пустой голубой стрелкой показывает, где он, вероятно, будет слушать дальше. Щелчок: передача (VFO B, split) идёт туда", "Die letzten zwei 599 des DX: Frequenzen, Abstand und Richtung. Ab drei 599 erkennt es das Muster (fest, aufwärts, abwärts, hin und her) und zeigt mit dem leeren cyanfarbenen Pfeil, wo er wahrscheinlich als Nächstes hört. Klick: Senden (VFO B, Split) geht dorthin"));
@@ -616,6 +628,9 @@ namespace HfSunSdr.App
                 }
             };
             _strip.LeftClicked += async hz => { if (_engine.Tci != null) await _engine.Tci.SetFreqAAsync(hz); };
+            _stripTip = ToolTip.GetTip(_strip);
+            _strip.StationHover += OnStripHover;
+            _strip.ViewChanged += () => _stripMark?.InvalidateVisual();
             _strip.RightClicked += async hz =>
             {
                 if (_engine.Tci == null) return;
@@ -1817,6 +1832,7 @@ namespace HfSunSdr.App
             if (_engine.LastSkimmerRow is { } row) _strip.SetSpectrum(row, sk.CenterHz, sk.SampleRate);
             if (_engine.Tci is { } tci) { _strip.VfoA = tci.FreqA; _strip.VfoB = tci.FreqB; _strip.Split = tci.Split; _strip.RxOnB = tci is HfSunSdr.Yaesu.YaesuClient yv && yv.VfoBActive; }
             _strip.InvalidateVisual();
+            _stripMark?.InvalidateVisual();
             int logs = _engine.SpotServer?.ClientCount ?? 0;
             int deepN = sk.DeepChannelCount;
             _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");
@@ -1868,6 +1884,45 @@ namespace HfSunSdr.App
             return connected
                 ? Lang.T("TCI collegato: premi Start in ExpertSDR3 (passa sopra per l'aiuto)", "TCI connected: press Start in ExpertSDR3 (hover for help)", "TCI conectado: pulsa Start en ExpertSDR3 (pasa el ratón para ayuda)", "TCI connecté : appuyez sur Start dans ExpertSDR3 (survolez pour l'aide)", "TCI подключён: нажмите Start в ExpertSDR3 (наведите для подсказки)", "TCI verbunden: in ExpertSDR3 Start drücken (Maus darüber für Hilfe)")
                 : Lang.T($"ExpertSDR3 non risponde: è aperto, con il TCI acceso? (passa sopra per l'aiuto)", $"ExpertSDR3 does not answer: is it open, with TCI on? (hover for help)", $"ExpertSDR3 no responde: ¿está abierto, con TCI activado? (pasa el ratón para ayuda)", $"ExpertSDR3 ne répond pas : est-il ouvert, avec TCI activé ? (survolez pour l'aide)", $"ExpertSDR3 не отвечает: он открыт и TCI включён? (наведите для подсказки)", $"ExpertSDR3 antwortet nicht: ist es offen und TCI eingeschaltet? (Maus darüber für Hilfe)");
+        }
+
+        private object? _stripTip;
+        private StripMarker? _stripMark;
+        private SkimmerRow? _hoverRow;
+        private static readonly IBrush HoverRowBrush = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255));
+
+        /// <summary>
+        /// Mouse sulla tacca di una stazione nella striscia della banda: suggerimento con frequenza, nominativo e ultimo
+        /// testo, e la sua riga nell'elenco dello skimmer si schiarisce (e si porta in vista).
+        /// </summary>
+        private void OnStripHover(long? hz)
+        {
+            if (_hoverRow != null) { _hoverRow.RowBrush = Brushes.Transparent; _hoverRow = null; }
+            SkimmerRow? row = null;
+            if (hz is long f)
+            {
+                long bd = 120;
+                foreach (var r in _rows)
+                {
+                    long d = Math.Abs(r.FrequencyHz - f);
+                    if (d < bd) { bd = d; row = r; }
+                }
+            }
+            if (row == null)
+            {
+                ToolTip.SetTip(_strip, _stripTip);
+                ToolTip.SetIsOpen(_strip, false);
+                return;
+            }
+            _hoverRow = row;
+            row.RowBrush = HoverRowBrush;
+            _skimList?.ScrollIntoView(row);
+            string text = (row.Text ?? "").Trim();
+            if (text.Length > 70) text = "…" + text[^70..];
+            string head = row.Call.Length > 0 ? $"{row.Freq}  {row.Call}" : row.Freq;
+            if (row.Country.Length > 0) head += $"  ({row.Country})";
+            ToolTip.SetTip(_strip, text.Length > 0 ? head + "\n" + text : head);
+            ToolTip.SetIsOpen(_strip, true);
         }
 
         /// <summary>Apre la pagina del nominativo su QRZ.com nel browser.</summary>

@@ -54,6 +54,9 @@ namespace HfSunSdr.App
         private static readonly IPen GridPen = new Pen(new SolidColorBrush(Color.FromArgb(28, 160, 200, 255)), 1);
         public static readonly IBrush NextBrush = new SolidColorBrush(Color.FromRgb(0, 229, 255));
         public event Action<long>? LeftClicked;
+        /// <summary>Il mouse è sopra la tacca di una stazione (la sua frequenza) o non più (null).</summary>
+        public event Action<long?>? StationHover;
+        private long? _hoverHz;
         public event Action<long>? RightClicked;
         /// <summary>Striscia trascinata (solo se <see cref="DragMovesCenter"/>): di quanti Hz spostare il centro.</summary>
         public event Action<long>? CenterDragged;
@@ -72,7 +75,70 @@ namespace HfSunSdr.App
         public static readonly IBrush LastBrush = new SolidColorBrush(Color.FromRgb(255, 64, 64));
         public static readonly IBrush PrevBrush = new SolidColorBrush(Color.FromRgb(255, 170, 40));
 
-        public BandStrip() { ClipToBounds = true; Cursor = new Cursor(StandardCursorType.Cross); }
+        public BandStrip()
+        {
+            ClipToBounds = true;
+            Cursor = new Cursor(StandardCursorType.Cross);
+            _scroll = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+            _scroll.Tick += (_, _) => ScrollTick();
+        }
+
+        // ---- scorrimento quando la striscia è ingrandita: mouse sui bordi, o una stazione dell'elenco fuori vista
+        private const double EdgePx = 28;
+        private readonly Avalonia.Threading.DispatcherTimer _scroll;
+        private int _edgeDir;            // -1 bordo sinistro, +1 destro, 0 nessuno
+        private long _revealHz;          // stazione da portare in vista (0 = nessuna)
+        private Cursor? _edgeCursor;
+        /// <summary>La parte di banda visibile è cambiata (zoom o scorrimento).</summary>
+        public event Action? ViewChanged;
+
+        private bool Zoomed => _spanHz > 0 && _rate > 0;
+
+        /// <summary>Porta in vista questa frequenza, scorrendo piano (0 = smetti).</summary>
+        public void Reveal(long hz)
+        {
+            _revealHz = hz;
+            UpdateScroll();
+        }
+
+        private void UpdateScroll()
+        {
+            bool need = Zoomed && (_edgeDir != 0 || _revealHz > 0);
+            if (need && !_scroll.IsEnabled) _scroll.Start();
+            else if (!need && _scroll.IsEnabled) _scroll.Stop();
+        }
+
+        private void SetEdge(int dir)
+        {
+            if (dir == _edgeDir) return;
+            _edgeDir = dir;
+            Cursor = dir < 0 ? new Cursor(StandardCursorType.LeftSide) : dir > 0 ? new Cursor(StandardCursorType.RightSide)
+                   : new Cursor(_dragOn ? StandardCursorType.Hand : StandardCursorType.Cross);
+            UpdateScroll();
+        }
+
+        private void ScrollTick()
+        {
+            if (!Zoomed || Bounds.Width <= 0) { _scroll.Stop(); return; }
+            double span = Span, step = span * 0.025;   // circa 80 % della vista al secondo
+            int dir = _edgeDir;
+            if (dir == 0 && _revealHz > 0)
+            {
+                double x = X(_revealHz), margin = Math.Min(60, Bounds.Width / 6);
+                dir = x < margin ? -1 : x > Bounds.Width - margin ? 1 : 0;
+                if (dir == 0) { _revealHz = 0; _scroll.Stop(); return; }
+                // velocità adattiva: piena se la stazione è lontana, sempre più piano man mano che si avvicina
+                double awayHz = (dir < 0 ? margin - x : x - (Bounds.Width - margin)) / Bounds.Width * span;
+                step = Math.Clamp(awayHz * 0.12, span * 0.003, step);
+            }
+            if (dir == 0) { _scroll.Stop(); return; }
+            double lo = _center - _rate * 0.48 + span / 2, hi = _center + _rate * 0.48 - span / 2;
+            double v = Math.Clamp(_viewCenter + dir * step, Math.Min(lo, hi), Math.Max(lo, hi));
+            if (Math.Abs(v - _viewCenter) < 0.5) { if (_edgeDir == 0) _revealHz = 0; _scroll.Stop(); return; }   // al limite della banda
+            _viewCenter = v;
+            InvalidateVisual();
+            try { ViewChanged?.Invoke(); } catch { }
+        }
 
         public void SetSpectrum(float[] row, long centerHz, int rate)
         {
@@ -84,6 +150,8 @@ namespace HfSunSdr.App
         private double Span => _spanHz <= 0 || _rate == 0 ? Math.Max(1, _rate * 0.96) : Math.Min(_spanHz, _rate * 0.96);
         private double ViewCenter => (_spanHz <= 0 ? _center : _viewCenter) + _dragOffset;
         private double X(double hz) => (hz - (ViewCenter - Span / 2)) / Span * Bounds.Width;
+        /// <summary>Posizione in pixel di una frequenza (NaN se la striscia non ha ancora uno spettro).</summary>
+        public double XOf(long hz) => _rate == 0 || Bounds.Width <= 0 ? double.NaN : X(hz);
         private long Hz(double x) => (long)Math.Round(ViewCenter - Span / 2 + x / Bounds.Width * Span);
 
         public override void Render(DrawingContext ctx)
@@ -140,6 +208,9 @@ namespace HfSunSdr.App
                 var cb = call.Length > 0 ? CallColor?.Invoke(call) : null;
                 ctx.DrawLine(cb != null ? new Pen(cb, 2) : stPen, new Point(x, h - (cb != null ? 9 : 6)), new Point(x, h));
             }
+            // stazione sotto il mouse: tacca alta e chiara
+            if (_hoverHz is long hh && X(hh) is double hx && hx >= 0 && hx <= w)
+                ctx.DrawLine(new Pen(new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)), 2), new Point(hx, h - 22), new Point(hx, h));
             // VFO
             void Vfo(long hz, IBrush b, string label)
             {
@@ -244,6 +315,8 @@ namespace HfSunSdr.App
             }
             e.Handled = true;
             InvalidateVisual();
+            try { ViewChanged?.Invoke(); } catch { }
+            UpdateScroll();
         }
 
         protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -257,9 +330,43 @@ namespace HfSunSdr.App
             else LeftClicked?.Invoke(hz);
         }
 
+        protected override void OnPointerExited(PointerEventArgs e)
+        {
+            base.OnPointerExited(e);
+            SetHover(null);
+            SetEdge(0);
+        }
+
+        private void SetHover(long? hz)
+        {
+            if (hz == _hoverHz) return;
+            _hoverHz = hz;
+            InvalidateVisual();
+            try { StationHover?.Invoke(hz); } catch { }
+        }
+
+        /// <summary>La stazione più vicina al mouse, entro 6 pixel.</summary>
+        private long? StationAt(double px)
+        {
+            long? best = null;
+            double bd = 6.5;
+            foreach (var (hz, _) in Stations)
+            {
+                double d = Math.Abs(X(hz) - px);
+                if (d < bd) { bd = d; best = hz; }
+            }
+            return best;
+        }
+
         protected override void OnPointerMoved(PointerEventArgs e)
         {
             base.OnPointerMoved(e);
+            if (_dragX == null && _rate != 0)
+            {
+                double px = e.GetPosition(this).X;
+                SetHover(StationAt(px));
+                SetEdge(!Zoomed ? 0 : px < EdgePx ? -1 : px > Bounds.Width - EdgePx ? 1 : 0);
+            }
             if (_dragX is not double x0 || _rate == 0 || Bounds.Width <= 0) return;
             double dx = e.GetPosition(this).X - x0;
             if (!_dragging && Math.Abs(dx) < 4) return;
@@ -287,6 +394,38 @@ namespace HfSunSdr.App
             long delta = (long)Math.Round(_dragOffset / 100.0) * 100;
             if (delta != 0) CenterDragged?.Invoke(delta);
             else { _dragOffset = 0; InvalidateVisual(); }
+        }
+    }
+
+    /// <summary>
+    /// Riga sotto la striscia della banda: un triangolo verde sotto la stazione su cui c'è il mouse nell'elenco dello
+    /// skimmer, alla stessa scala della striscia.
+    /// </summary>
+    public sealed class StripMarker : Control
+    {
+        private readonly BandStrip _strip;
+        private static readonly IBrush Green = new SolidColorBrush(Color.FromRgb(60, 230, 90));
+        public StripMarker(BandStrip strip) { _strip = strip; Height = 14; }
+
+        private long _hz;
+        /// <summary>Frequenza della stazione da indicare (0 = nessuna).</summary>
+        public long MarkHz { get => _hz; set { if (_hz == value) return; _hz = value; InvalidateVisual(); } }
+
+        public override void Render(DrawingContext ctx)
+        {
+            if (_hz <= 0) return;
+            double x = _strip.XOf(_hz);
+            if (double.IsNaN(x) || x < 0 || x > Bounds.Width) return;
+            double h = Bounds.Height;
+            var geo = new StreamGeometry();
+            using (var g = geo.Open())
+            {
+                g.BeginFigure(new Point(x, 1), true);       // punta in su, verso la tacca della stazione
+                g.LineTo(new Point(x + 7, h - 1));
+                g.LineTo(new Point(x - 7, h - 1));
+                g.EndFigure(true);
+            }
+            ctx.DrawGeometry(Green, null, geo);
         }
     }
 }
