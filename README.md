@@ -43,6 +43,30 @@ Linux and macOS builds are only available from the [original CWKey](https://gith
 - **Other SDRs on the RF tap**: the SDR program (HDSDR, SDR Console, SDR#…) sends stereo IQ into a virtual audio cable (VAC, VB-Cable), as for CW Skimmer. In ⚙ › Radio choose that card in «SDR IQ» and type the **SDR centre** (LO; 0 = same as VFO A if the SDR program follows the radio) and a correction in Hz.
 - No spots on the radio's panorama. The same CAT should also work on the FTDX101D/MP and FT-710 (not tested).
 
+## FTDX10 RF tap for the SDR
+
+The FTDX10 does not send IQ to the PC, so the skimmer needs a second receiver: an SDR (here an SDRplay RSP1A) that listens to the same antenna as the radio. Two ways work:
+
+- **A. Internal RF tap** (the one YO9VA uses): a small tap board fitted inside the FTDX10 takes the receive signal and brings it to a jack for the SDR. YO9VA uses the **hupRF Panoramic Adapter Tap board, PATV version (no low-pass filter)**, sold assembled by [SDR-Kits](https://www.sdr-kits.net/index.php?route=product/product&path=66_88_84&product_id=162); read hupRF's installation instructions for your radio before ordering. During transmission the board must cut or strongly attenuate its output, so the SDR never sees the transmitter. Fitting it means opening the radio: follow the kit's instructions, at your own risk, and keep in mind it may affect the warranty.
+
+  The two connection points are on the **MAIN UNIT**, in the RX section (parts 3001–3999 in the FTDX10 service manual):
+
+  | Point | Where | What it gives |
+  |---|---|---|
+  | **RF tap** | **J3001** (the «RX» input of the main unit), at the pad of **R3002** next to it | The receive signal after the radio's TX/RX switching, before the 6 dB / 12 dB attenuator relays (RL3001, RL3002) and the IPO relay (RL3003). Radio settings such as ATT and IPO do not change what the SDR gets. |
+  | **Power** | The **RX8** line, at **FB3004** (sheet MAIN-5 of the service manual) | +8 V that is present **only in receive**. Powering the tap board from RX8 switches it off by itself whenever the radio transmits. |
+
+  Use the service manual for the exact positions and check them on your own unit before soldering.
+- **B. External RF sampler or T/R switch** on the antenna line: a box between the radio and the antenna that feeds the SDR in receive and disconnects or protects it when the radio transmits, usually switched by the radio's TX/linear control line. Nothing changes inside the radio.
+
+Whichever you use:
+
+- **Protect the SDR.** An SDR input takes only a few milliwatts; even a moment of the radio's transmit power on it will destroy it. Check that the tap or switch really mutes the SDR in TX before connecting the RSP, for example with a dummy load and low power first.
+- **Set the level in CWKey, not in the tap.** In the Skimmer tab use **LNA − / +** next to OVL, or turn on **A** (auto LNA). If **OVL** lights up often, raise the LNA state or the gain reduction; strong stations or a tap with gain need more. CWKey remembers LNA and gain reduction per band.
+- **Broadcast filters**: if strong AM broadcast stations get in, tick «SDRplay: broadcast notch» in ⚙ (RSP1A AM/FM/DAB filters).
+- **Frequency check**: tune the radio to a station in the skimmer list. Its frequency turns **green** when the radio is within 15 Hz. If known stations always look off by the same amount, set «SDRplay: correction (ppm)» in ⚙: ppm = offset in Hz ÷ frequency in MHz.
+- **One program at a time**: CWKey opens the RSP itself through the SDRplay API, so close SDRuno while CWKey runs. CWKey tunes the RSP to follow the FTDX10 and keeps the radio's VFO away from the RSP's DC spike.
+
 ## What CWKey does
 
 - **DeepCW neural decoding** (the «narrow» model from [e04/deepcw-engine](https://github.com/e04/deepcw-engine), MIT licence, built in with ONNX Runtime): it looks only at 37 Hz around the signal and copes with noise, QSB and strong neighbours. Text shows in grey while DeepCW is still listening (updated every 250 ms) and turns white when it is sure. The classic decoder (immediate, measures the speed, adaptive dash/dot ratio and weight) can be chosen in ⚙.
