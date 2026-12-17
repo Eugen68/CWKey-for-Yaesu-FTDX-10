@@ -100,9 +100,24 @@ namespace HfSunSdr.App
         /// <summary>Porta in vista questa frequenza, scorrendo piano (0 = smetti).</summary>
         public void Reveal(long hz)
         {
+            if (hz == 0 && !double.IsNaN(_revealFrac)) return;   // il mouse che lascia una riga non ferma lo scorrimento verso il DX Alert
             _revealHz = hz;
+            _revealFrac = double.NaN;
             UpdateScroll();
         }
+
+        /// <summary>
+        /// Porta questa frequenza a <paramref name="fraction"/> della larghezza dal bordo sinistro (0,25 = un quarto),
+        /// scorrendo piano; per il DX Alert.
+        /// </summary>
+        public void RevealAt(long hz, double fraction)
+        {
+            _revealHz = hz;
+            _revealFrac = Math.Clamp(fraction, 0.05, 0.95);
+            UpdateScroll();
+        }
+
+        private double _revealFrac = double.NaN;   // NaN = basta che sia in vista
 
         private void UpdateScroll()
         {
@@ -125,6 +140,20 @@ namespace HfSunSdr.App
             if (!Zoomed || Bounds.Width <= 0) { _scroll.Stop(); return; }
             double span = Span, step = span * 0.025;   // circa 80 % della vista al secondo
             int dir = _edgeDir;
+            if (dir == 0 && _revealHz > 0 && !double.IsNaN(_revealFrac))
+            {
+                // verso il punto chiesto: veloce se lontano, piano vicino, ferma a meno di 2 pixel
+                double want = _revealHz - (_revealFrac - 0.5) * span;
+                double lo0 = _center - _rate * 0.48 + span / 2, hi0 = _center + _rate * 0.48 - span / 2;
+                want = Math.Clamp(want, Math.Min(lo0, hi0), Math.Max(lo0, hi0));
+                double away = want - _viewCenter;
+                if (Math.Abs(away) <= 2 * span / Bounds.Width) { _revealHz = 0; _revealFrac = double.NaN; _scroll.Stop(); return; }
+                double mv = Math.Sign(away) * Math.Min(Math.Abs(away), Math.Clamp(Math.Abs(away) * 0.12, span * 0.003, step));
+                _viewCenter += mv;
+                InvalidateVisual();
+                try { ViewChanged?.Invoke(); } catch { }
+                return;
+            }
             if (dir == 0 && _revealHz > 0)
             {
                 double x = X(_revealHz), margin = Math.Min(60, Bounds.Width / 6);

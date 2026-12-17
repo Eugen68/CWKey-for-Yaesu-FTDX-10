@@ -216,6 +216,10 @@ namespace HfSunSdr.App
         private static readonly IBrush HuntYellowDim = new SolidColorBrush(Color.FromRgb(110, 90, 20));
         private string _dx = "";
         private bool _huntBlink;
+        /// <summary>Mezzi lampeggi del DX Alert ancora da fare (6 = 3 lampeggi), dati quando lo skimmer lo sente.</summary>
+        private int _dxBlinksLeft;
+        /// <summary>Nominativo del DX Alert nella colonna: lampeggia nei primi 3 s, poi resta colorato fermo.</summary>
+        private IBrush DxCallBrush => _dxBlinksLeft > 0 ? (_huntBlink ? DxBlink : Brushes.White) : DxHeard ? DxBlink : Brushes.White;
         private long _dxHz;
         private DateTime _dxSeen;
         private bool DxHeard => _dx.Length > 0 && DateTime.UtcNow - _dxSeen < TimeSpan.FromSeconds(120);
@@ -372,15 +376,22 @@ namespace HfSunSdr.App
             // Pile Up acceso: rosso fisso (non blu)
             foreach (var k in new[] { "ToggleButtonBackgroundChecked", "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed" })
                 _pileBtn.Resources[k] = PileRed;
-            _pileBtn.Click += (_, _) => { _pileManual = _pileBtn.IsChecked == true; UpdatePileLook(); Update599Info(); PileSplit(PileActive); };
-            // DX Alert: il tasto lampeggia giallo da quando lo skimmer decodifica il DX
+            _pileBtn.Click += (_, _) =>
+            {
+                _pileManual = _pileBtn.IsChecked == true;
+                // un pile-up nuovo: i 599 sentiti prima in giro per la banda non c'entrano
+                if (PileActive) { _reports.Clear(); _pile.Clear(); Show599(); _strip.InvalidateVisual(); }
+                UpdatePileLook(); Update599Info(); PileSplit(PileActive);
+            };
+            // DX Alert: quando lo skimmer decodifica il DX il tasto e il nominativo lampeggiano 3 volte, poi restano accesi fermi
             new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) =>
             {
-                bool blink = _pileManual == null && PileAuto;
-                _huntBlink = DxHeard && !_huntBlink;
+                if (!DxHeard) _dxBlinksLeft = 0;
+                if (_dxBlinksLeft > 0) { _huntBlink = !_huntBlink; _dxBlinksLeft--; }
+                else _huntBlink = false;
                 UpdateHuntLook();
                 // solo il nominativo nella colonna lampeggia; il testo decodificato resta fermo
-                foreach (var row in _rows) if (row.IsDx) row.CallBrush = _huntBlink ? DxBlink : Brushes.White;
+                foreach (var row in _rows) if (row.IsDx) row.CallBrush = DxCallBrush;
             }).Start();
             
             var top = new DockPanel { Margin = new Thickness(6, 4, 6, 2) };
@@ -676,7 +687,7 @@ namespace HfSunSdr.App
                 g.Bind(Visual.OpacityProperty, new Binding("RowOpacity"));    // stazione in pausa: attenuata
                 // mouse sulla riga: triangolo verde sotto la sua stazione nella striscia della banda
                 // e se la striscia è ingrandita e la stazione è fuori vista, la striscia scorre fino a lei
-                g.PointerEntered += (_, _) => { if (g.DataContext is SkimmerRow row) { if (_stripMark != null) _stripMark.MarkHz = row.FrequencyHz; _strip.Reveal(row.FrequencyHz); } };
+                g.PointerEntered += (_, _) => { if (g.DataContext is SkimmerRow row) { if (_stripMark != null) _stripMark.MarkHz = row.FrequencyHz; if (!PileActive) _strip.Reveal(row.FrequencyHz); } };   // nel pile-up la vista resta ferma sul DX
                 g.PointerExited += (_, _) => { if (_stripMark != null) _stripMark.MarkHz = 0; _strip.Reveal(0); };
                 return g;
             });
@@ -2140,6 +2151,9 @@ namespace HfSunSdr.App
             if (PileAuto && _pileInfo is { } pi && (pi.Up ? hz <= pi.DxHz + HfSunSdr.Spots.PileupDetector.NearHz : hz >= pi.DxHz - HfSunSdr.Spots.PileupDetector.NearHz)) return;
             // con il DX Track sentito, il 599 del DX stesso non conta: contano quelli di chi passa
             if (DxHeard && Math.Abs(hz - _dxHz) <= HfSunSdr.Spots.PileupDetector.NearHz) return;
+            // Pile Up acceso: contano solo i 599 di chi chiama UP, da 0,3 a 10 kHz sopra il DX (DX Alert sentito, altrimenti
+            // il VFO A, dove ascolti il DX); quelli di altri QSO in giro per la banda non dicono dove ascolta lui
+            if (_pileManual == true && PileDxHz() is long dx && dx > 0 && (hz <= dx + HfSunSdr.Spots.PileupDetector.NearHz || hz > dx + PileWindowHz)) return;
             _pile.Add(hz, DateTime.UtcNow);
             if (_reports.Count > 0 && Math.Abs(_reports[0].hz - hz) < 80) _reports[0] = (hz, call, DateTime.UtcNow);
             else
@@ -2149,6 +2163,17 @@ namespace HfSunSdr.App
             }
             Show599();
             _strip.InvalidateVisual();
+        }
+
+        /// <summary>Fin dove sopra il DX si cercano i 599 di chi chiama in un pile-up (solo UP).</summary>
+        private const long PileWindowHz = 10_000;
+
+        /// <summary>Frequenza del DX nel pile-up: quella del DX Alert se lo skimmer lo sente, altrimenti il VFO A della radio.</summary>
+        private long? PileDxHz()
+        {
+            if (DxHeard) return _dxHz;
+            var t = _engine.Tci;
+            return t != null && t.Ready && t.FreqA > 0 ? t.FreqA : null;
         }
 
         /// <summary>LED «Collegato» sotto Collega/Scollega: acceso verde con la radio pronta, spento altrimenti; sotto, il modello.</summary>
@@ -2324,10 +2349,21 @@ namespace HfSunSdr.App
                 string? call = _engine.CallOf(c, text);
                 r.Call = call ?? "";
                 r.IsDx = _dx.Length > 0 && (call == _dx || System.Text.RegularExpressions.Regex.IsMatch(text.Length > 80 ? text[^80..] : text, $@"(?<![A-Z0-9/]){System.Text.RegularExpressions.Regex.Escape(_dx)}(?![A-Z0-9/])"));
-                if (r.IsDx) { call = _dx; r.Call = _dx; _dxHz = c.FrequencyHz; _dxSeen = DateTime.UtcNow; }
+                if (r.IsDx)
+                {
+                    call = _dx; r.Call = _dx;
+                    // DX Alert sentito (la prima volta o su un'altra frequenza): la striscia scorre finché il DX è a un quarto
+                    // da sinistra (a destra resta posto per chi chiama UP)
+                    if (_dxHz == 0 || !DxHeard || Math.Abs(c.FrequencyHz - _dxHz) > HfSunSdr.Spots.PileupDetector.NearHz)
+                    {
+                        _strip.RevealAt(c.FrequencyHz, 0.25);
+                        _dxBlinksLeft = 6;
+                    }
+                    _dxHz = c.FrequencyHz; _dxSeen = DateTime.UtcNow;
+                }
                 r.Locked = _engine.LockedCall(c.FrequencyHz) != null;
                 r.NormalBrush = (call != null ? WorkedBrush(call) : null) ?? Brushes.Gold;
-                r.CallBrush = r.IsDx ? (_huntBlink ? DxBlink : Brushes.White) : r.NormalBrush;
+                r.CallBrush = r.IsDx ? DxCallBrush : r.NormalBrush;
                 var ent = call != null ? cty?.Lookup(call) : null;
                 r.Pfx = ent?.Prefix ?? "";
                 r.Country = ent != null ? $"{ent.Name} · {ent.Continent} · CQ {ent.CqZone}" : "";
