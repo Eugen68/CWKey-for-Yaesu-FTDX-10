@@ -438,6 +438,15 @@ namespace HfSunSdr.Yaesu
             return Task.FromResult(true);
         }
 
+        /// <summary>VFO B = VFO A (frequenza e modo, comando «AB;»): il VFO B di trasmissione resta in CW come l'A.</summary>
+        public Task<bool> CopyAToBAsync()
+        {
+            if (!Connected || _vfoB) return Task.FromResult(false);
+            _fb = _fa;
+            Send("AB;");
+            return Task.FromResult(true);
+        }
+
         public Task<bool> SetSplitAsync(bool on)
         {
             if (!Connected) return Task.FromResult(false);

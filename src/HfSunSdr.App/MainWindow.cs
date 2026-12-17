@@ -372,7 +372,7 @@ namespace HfSunSdr.App
             // Pile Up acceso: rosso fisso (non blu)
             foreach (var k in new[] { "ToggleButtonBackgroundChecked", "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed" })
                 _pileBtn.Resources[k] = PileRed;
-            _pileBtn.Click += (_, _) => { _pileManual = _pileBtn.IsChecked == true; UpdatePileLook(); Update599Info(); FlexPileSplit(PileActive); };
+            _pileBtn.Click += (_, _) => { _pileManual = _pileBtn.IsChecked == true; UpdatePileLook(); Update599Info(); PileSplit(PileActive); };
             // DX Alert: il tasto lampeggia giallo da quando lo skimmer decodifica il DX
             new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) =>
             {
@@ -1766,8 +1766,8 @@ namespace HfSunSdr.App
             }
             else if (_xitSplit)
             {
-                // Flex con Pile Up acceso: il VFO B aperto dal Pile Up resta (torna 1 kHz sopra)
-                if (_pileSplit && PileActive && t is HfSunSdr.Flex.FlexClient) await t.SetFreqBAsync(t.FreqA + 1000);
+                // Flex e Yaesu con Pile Up acceso: il VFO B aperto dal Pile Up resta (torna 1 kHz sopra)
+                if (_pileSplit && PileActive && t is HfSunSdr.Flex.FlexClient or HfSunSdr.Yaesu.YaesuClient) await t.SetFreqBAsync(t.FreqA + 1000);
                 else await t.SetSplitAsync(false);
                 _xitSplit = false;
             }
@@ -1776,23 +1776,28 @@ namespace HfSunSdr.App
             // niente scritta lunga al posto della frequenza: lo stato lo dice il tasto XIT stesso (acceso/spento), che così non si sposta
         }
         /// <summary>
-        /// Flex: Pile Up acceso apre il VFO B in SmartSDR (slice di trasmissione 1 kHz sopra, come il tasto SPLIT);
-        /// spento, chiude lo split aperto qui (non quello dell'XIT). Le altre radio restano come prima.
+        /// Flex e Yaesu: Pile Up acceso apre lo split con il VFO B 1 kHz sopra, come il tasto SPLIT (Flex: slice di
+        /// trasmissione in SmartSDR; Yaesu: prima VFO A → B, così il B è anche in CW, poi B + 1 kHz e SPLIT).
+        /// Spento, chiude lo split aperto qui (non quello dell'XIT né uno già acceso a mano). Le altre radio restano come prima.
         /// </summary>
-        private async void FlexPileSplit(bool on)
+        private async void PileSplit(bool on)
         {
-            if (_engine.Tci is not HfSunSdr.Flex.FlexClient f || !f.Ready || f.FreqA <= 0) return;
+            var t = _engine.Tci;
+            if (t is not (HfSunSdr.Flex.FlexClient or HfSunSdr.Yaesu.YaesuClient) || !t.Ready || t.FreqA <= 0) return;
             if (on)
             {
-                if (f.Split) return;
-                await f.SetFreqBAsync(f.FreqA + 1000);
-                _pileSplit = await f.SetSplitAsync(true);
+                if (t.Split) return;   // già in split (a mano o XIT): non si tocca
+                if (t is HfSunSdr.Yaesu.YaesuClient y) await y.CopyAToBAsync();
+                await t.SetFreqBAsync(t.FreqA + 1000);
+                _pileSplit = await t.SetSplitAsync(true);
+                if (_pileSplit) Log(Lang.T($"Pile Up: split acceso, trasmetti su {Qrg(t.FreqA + 1000)} (VFO B, 1 kHz sopra)", $"Pile Up: split on, you transmit on {Qrg(t.FreqA + 1000)} (VFO B, 1 kHz up)"));
             }
             else if (_pileSplit)
             {
                 _pileSplit = false;
-                if (!_s.XitOn && f.Split) await f.SetSplitAsync(false);
+                if (!_s.XitOn && t.Split) { await t.SetSplitAsync(false); Log(Lang.T("Pile Up: split spento", "Pile Up: split off")); }
             }
+            _split.IsChecked = t.Split;
         }
         private bool _pileSplit;
         private long _xitBase;
