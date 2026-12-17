@@ -73,6 +73,18 @@ namespace HfSunSdr.Cli
                             Console.WriteLine();
                             return 0;
                         }
+                    case "calls":
+                        {
+                            // sunkey-cli calls "testo" [--scp SCP.DB] [--own YO9VA] [--read CALL]: chi fa run e i ruoli
+                            string scp = opt.TryGetValue("scp", out var sp2) ? sp2 : "data/SCP.DB";
+                            var db = File.Exists(scp) ? CallDatabase.Load(scp) : null;
+                            string own = opt.TryGetValue("own", out var ow) ? ow : "";
+                            var sc = new StationCalls(() => db, () => own);
+                            foreach (var w in CallRoles.Words(args[1])) if (sc.Normalize(w) is { } nw) Console.WriteLine($"  {w,-12} → {nw}{(db?.Contains(nw) == true ? " (noto)" : "")}");
+                            foreach (var kv in CallRoles.Scores(args[1], sc.Normalize, own)) Console.WriteLine($"  {kv.Key,-12} punteggio {kv.Value.Score,4} volte {kv.Value.Count}");
+                            Console.WriteLine("Stazione: " + (sc.Pick(1, args[1], opt.TryGetValue("read", out var rd) ? rd : null) ?? "(nessuna)"));
+                            return 0;
+                        }
                     case "scp":
                         {
                             var sw = System.Diagnostics.Stopwatch.StartNew();

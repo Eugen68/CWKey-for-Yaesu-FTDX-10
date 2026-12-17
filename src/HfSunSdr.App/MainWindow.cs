@@ -55,6 +55,10 @@ namespace HfSunSdr.App
         public IBrush CallBrush { get => _callBrush; set { if (ReferenceEquals(_callBrush, value)) return; _callBrush = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CallBrush))); } }
         /// <summary>Tutto il testo decodificato dallo skimmer per questo segnale (si riporta nella decodifica).</summary>
         public string FullText { get; set; } = "";
+        private bool _locked;
+        /// <summary>Nominativo bloccato dall'operatore («Block»): sottolineato.</summary>
+        public bool Locked { get => _locked; set { if (_locked == value) return; _locked = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Locked))); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CallDecorations))); } }
+        public TextDecorationCollection? CallDecorations => _locked ? TextDecorations.Underline : null;
         /// <summary>È la stazione scritta in «DX Track»: il nominativo lampeggia.</summary>
         public bool IsDx { get; set; }
         public IBrush NormalBrush { get; set; } = Brushes.Gold;
@@ -492,6 +496,7 @@ namespace HfSunSdr.App
                 var call = Cell("Call", 2, Brushes.Gold);
                 call.FontWeight = FontWeight.Bold;
                 call.Bind(TextBlock.ForegroundProperty, new Binding("CallBrush"));
+                call.Bind(TextBlock.TextDecorationsProperty, new Binding("CallDecorations"));
                 g.Children.Add(call);
                 var pfx = Cell("Pfx", 3, Brushes.LightGray);
                 pfx.Bind(ToolTip.TipProperty, new Binding("Country"));
@@ -507,15 +512,45 @@ namespace HfSunSdr.App
                 var text = new ReportText { Foreground = _textBrush, TextTrimming = TextTrimming.CharacterEllipsis, [!ReportText.SourceProperty] = new Binding("Text") };
                 Grid.SetColumn(text, 6);
                 g.Children.Add(text);
-                // clic destro: cerca il nominativo su QRZ.com
-                var lookup = new MenuItem();
-                lookup.Click += (_, _) => { if (g.DataContext is SkimmerRow row) LookupQrz(row.Call); };
-                var menu = new ContextMenu { ItemsSource = new[] { lookup } };
+                // clic destro: cerca il nominativo su QRZ.com; «Block»: il nominativo della riga lo sceglie l'operatore
+                var menu = new ContextMenu();
                 menu.Opening += (_, e) =>
                 {
-                    string c = (g.DataContext as SkimmerRow)?.Call ?? "";
-                    if (c.Length == 0) { e.Cancel = true; return; }
-                    lookup.Header = Lang.T($"Cerca {c} su QRZ.com", $"Lookup {c} on QRZ.com", $"Buscar {c} en QRZ.com", $"Chercher {c} sur QRZ.com", $"Найти {c} на QRZ.com", $"{c} auf QRZ.com suchen");
+                    if (g.DataContext is not SkimmerRow row) { e.Cancel = true; return; }
+                    string c = row.Call;
+                    var items = new List<Control>();
+                    if (c.Length > 0)
+                    {
+                        var lookup = new MenuItem { Header = Lang.T($"Cerca {c} su QRZ.com", $"Lookup {c} on QRZ.com", $"Buscar {c} en QRZ.com", $"Chercher {c} sur QRZ.com", $"Найти {c} на QRZ.com", $"{c} auf QRZ.com suchen") };
+                        lookup.Click += (_, _) => LookupQrz(c);
+                        items.Add(lookup);
+                    }
+                    long hz = row.FrequencyHz;
+                    if (_engine.LockedCall(hz) is { } locked)
+                    {
+                        var un = new MenuItem { Header = Lang.T($"Sblocca {locked}", $"Unblock {locked}") };
+                        un.Click += (_, _) => { _engine.UnlockCall(hz); UpdateSkimmer(); };
+                        if (items.Count > 0) items.Add(new Separator());
+                        items.Add(un);
+                    }
+                    else
+                    {
+                        // il nominativo della riga e gli altri del suo testo (prima chi fa run): quello scelto resta
+                        var cands = new List<string>();
+                        if (c.Length > 0) cands.Add(c);
+                        foreach (var x in _engine.CandidateCalls(row.FullText)) if (!cands.Contains(x) && cands.Count < 6) cands.Add(x);
+                        if (cands.Count > 0 && items.Count > 0) items.Add(new Separator());
+                        foreach (var x in cands)
+                        {
+                            var bl = new MenuItem { Header = $"Block {x}" };
+                            ToolTip.SetTip(bl, Lang.T($"Su questa frequenza resta {x}, qualunque nominativo arrivi nel testo (anche per gli spot). «Sblocca» nello stesso menu",
+                                $"This frequency keeps {x}, whatever callsigns come in the text (spots included). «Unblock» in the same menu"));
+                            bl.Click += (_, _) => { _engine.LockCall(hz, x); UpdateSkimmer(); };
+                            items.Add(bl);
+                        }
+                    }
+                    if (items.Count == 0) { e.Cancel = true; return; }
+                    menu.ItemsSource = items;
                 };
                 g.ContextMenu = menu;
                 g.Background = Brushes.Transparent;   // il clic destro arriva anche negli spazi vuoti della riga
@@ -1951,6 +1986,7 @@ namespace HfSunSdr.App
                 r.Call = call ?? "";
                 r.IsDx = _dx.Length > 0 && (call == _dx || System.Text.RegularExpressions.Regex.IsMatch(text.Length > 80 ? text[^80..] : text, $@"(?<![A-Z0-9/]){System.Text.RegularExpressions.Regex.Escape(_dx)}(?![A-Z0-9/])"));
                 if (r.IsDx) { call = _dx; r.Call = _dx; _dxHz = c.FrequencyHz; _dxSeen = DateTime.UtcNow; }
+                r.Locked = _engine.LockedCall(c.FrequencyHz) != null;
                 r.NormalBrush = (call != null ? WorkedBrush(call) : null) ?? Brushes.Gold;
                 r.CallBrush = r.IsDx ? (_huntBlink ? DxBlink : Brushes.White) : r.NormalBrush;
                 var ent = call != null ? cty?.Lookup(call) : null;

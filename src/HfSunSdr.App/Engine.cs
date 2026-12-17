@@ -111,9 +111,49 @@ namespace HfSunSdr.App
         /// </summary>
         public string? CallOf(SkimmerChannel c, string text)
         {
-            if (HfSunSdr.Brand.NewEngine && c.DeepStream is { } d) return Morse.CallReader.Read(d, Calls)?.Call;
-            return Morse.Callsign.Find(text, Calls);
+            if (LockedCall(c.FrequencyHz, follow: true) is { } locked) return locked;   // «Block»: l'ha scelto l'operatore
+            string? read = HfSunSdr.Brand.NewEngine && c.DeepStream is { } d ? Morse.CallReader.Read(d, Calls)?.Call : Morse.Callsign.Find(text, Calls);
+            return StationCall(c.Id, text, read);
         }
+
+        /// <summary>Chi trasmette su ogni segnale dello skimmer (chi fa run, non i corrispondenti).</summary>
+        private readonly Morse.StationCalls _stationCalls;
+
+        /// <summary>Nominativi bloccati dall'operatore (menu della riga dello skimmer), per frequenza.</summary>
+        private readonly List<(long Hz, string Call)> _locks = new();
+        /// <summary>Un nominativo bloccato vale per il segnale entro tanti Hz (lo segue se si sposta un poco).</summary>
+        public const int LockHz = 60;
+
+        /// <summary>Il nominativo bloccato vicino a <paramref name="hz"/>, o null; <paramref name="follow"/>: il blocco si sposta con il segnale.</summary>
+        public string? LockedCall(long hz, bool follow = false)
+        {
+            lock (_locks)
+            {
+                int best = -1; long bd = LockHz + 1;
+                for (int i = 0; i < _locks.Count; i++) { long d = Math.Abs(_locks[i].Hz - hz); if (d < bd) { bd = d; best = i; } }
+                if (best < 0) return null;
+                if (follow) _locks[best] = (hz, _locks[best].Call);
+                return _locks[best].Call;
+            }
+        }
+
+        /// <summary>Blocca <paramref name="call"/> sul segnale a <paramref name="hz"/> (sostituisce un blocco vicino).</summary>
+        public void LockCall(long hz, string call)
+        {
+            lock (_locks) { _locks.RemoveAll(l => Math.Abs(l.Hz - hz) <= LockHz); _locks.Add((hz, call.Trim().ToUpperInvariant())); }
+        }
+
+        public void UnlockCall(long hz)
+        {
+            lock (_locks) _locks.RemoveAll(l => Math.Abs(l.Hz - hz) <= LockHz);
+        }
+
+        /// <summary>I nominativi nel testo di un segnale, prima chi fa run (per il menu «Block»).</summary>
+        public List<string> CandidateCalls(string text) =>
+            Morse.CallRoles.Scores(text, _stationCalls.Normalize, Settings.MyCall).OrderByDescending(kv => kv.Value.Score).ThenByDescending(kv => kv.Value.Count).Select(kv => kv.Key).ToList();
+
+        /// <summary>Il nominativo di chi trasmette sul segnale <paramref name="id"/>: vedi <see cref="Morse.StationCalls"/>.</summary>
+        public string? StationCall(int id, string text, string? read) => _stationCalls.Pick(id, text, read);
 
         /// <summary>Colonna di DeepCW da cui legge il nominativo della finestra di decodifica (si sposta quando lo schermo si pulisce).</summary>
         public int MainFromFrame;
@@ -163,6 +203,7 @@ namespace HfSunSdr.App
         public Engine(AppSettings s)
         {
             Settings = s;
+            _stationCalls = new Morse.StationCalls(() => Calls, () => Settings.MyCall);
             // sospensione del PC: l'SDRplay si chiude prima (se no il servizio della API cade) e si riapre al risveglio
             if (!PowerEvents.Start() && OperatingSystem.IsWindows() && !_powerNoted)
             {
