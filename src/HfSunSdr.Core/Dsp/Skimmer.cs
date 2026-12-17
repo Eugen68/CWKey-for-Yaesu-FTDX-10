@@ -30,8 +30,15 @@ namespace HfSunSdr.Dsp
         internal int DeepChars;
         internal double FineHz = double.NaN;
         internal readonly StringBuilder DeepWord = new();
-        /// <summary>Questo canale è decodificato anche da DeepCW.</summary>
-        public bool HasDeep => Deep != null;
+        /// <summary>DeepCW appena dato al canale: prima dell'audio nuovo riceve gli ultimi secondi di IQ (l'inizio, col CQ e il nominativo).</summary>
+        internal bool NeedsHistory;
+        /// <summary>Questo canale è decodificato anche da DeepCW (adesso).</summary>
+        public bool HasDeep => Deep != null && Down != null;
+        /// <summary>
+        /// Stazione in pausa: ha dato testo ma tace da <see cref="Skimmer.PauseAfterSeconds"/>. Resta nell'elenco con il suo
+        /// testo, il suo DeepCW passa ad altre stazioni; se trasmette di nuovo sulla stessa frequenza riprende sulla stessa riga.
+        /// </summary>
+        public bool Paused { get; internal set; }
         /// <summary>Il flusso DeepCW del canale, se ha già dato testo (per rileggere i nominativi nel Core).</summary>
         public DeepCwStream? DeepStream => DeepChars > 0 ? Deep : null;
         /// <summary>Caratteri tenuti per ogni segnale (si riportano nella decodifica con il doppio clic).</summary>
@@ -84,8 +91,19 @@ namespace HfSunSdr.Dsp
         public double DetectDb { get; set; } = 8;
         /// <summary>Numero massimo di segnali seguiti insieme.</summary>
         public int MaxChannels { get; set; } = 400;
-        /// <summary>Un segnale senza tono per questo tempo viene tolto.</summary>
+        /// <summary>Un segnale senza tono per questo tempo viene tolto (se non ha mai dato testo).</summary>
         public double DropAfterSeconds { get; set; } = 30;
+        /// <summary>Una stazione con testo che tace per questo tempo va in pausa (resta nell'elenco, attenuata).</summary>
+        public double PauseAfterSeconds { get; set; } = 15;
+        /// <summary>Una stazione in pausa da questo tempo viene tolta.</summary>
+        public double PausedDropSeconds { get; set; } = 180;
+        /// <summary>Caratteri oltre i quali una stazione si mette in pausa invece di sparire (come le righe dell'elenco).</summary>
+        public const int PauseMinChars = 3;
+        /// <summary>Secondi di IQ dati a DeepCW quando inizia a decodificare una stazione (0 = nessuno).</summary>
+        public double HistorySeconds { get; set; } = 4;
+        private float[] _history = Array.Empty<float>();
+        private int _histPos, _histFill;
+        private float[] _histChunk = Array.Empty<float>();
         /// <summary>Parte della banda ai bordi da ignorare (filtro anti-alias), in frazione della banda.</summary>
         public double EdgeFraction { get; set; } = 0.04;
 
@@ -106,7 +124,9 @@ namespace HfSunSdr.Dsp
         /// <summary>Quanti segnali al massimo con DeepCW (ognuno costa circa lo 0,4 % di un core).</summary>
         public int MaxDeepChannels { get; set; } = 48;
         /// <summary>Canali con DeepCW in questo momento.</summary>
-        public int DeepChannelCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.Deep != null) c++; return c; } } }
+        public int DeepChannelCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.HasDeep) c++; return c; } } }
+        /// <summary>Stazioni in pausa adesso.</summary>
+        public int PausedCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.Paused) c++; return c; } } }
         private SkimmerChannel[] _deepSnap = Array.Empty<SkimmerChannel>();
         private float[] _iqCopy = Array.Empty<float>();
 
@@ -178,14 +198,40 @@ namespace HfSunSdr.Dsp
             }
             // DeepCW: ogni canale scelto estrae il suo segnale e lo decodifica, in parallelo sui core
             var snap = _deepSnap;
-            if (snap.Length == 0) return;
-            if (_iqCopy.Length < 2 * pairs) _iqCopy = new float[2 * pairs];
-            iq.Slice(0, 2 * pairs).CopyTo(_iqCopy);
-            var buf = _iqCopy;
-            System.Threading.Tasks.Parallel.ForEach(snap, ch =>
+            if (snap.Length > 0)
             {
-                var down = ch.Down; var deep = ch.Deep;
-                if (down == null || deep == null) return;
+                if (_iqCopy.Length < 2 * pairs) _iqCopy = new float[2 * pairs];
+                iq.Slice(0, 2 * pairs).CopyTo(_iqCopy);
+                var buf = _iqCopy;
+                bool history = false;
+                foreach (var ch in snap) if (ch.NeedsHistory) { history = true; break; }
+                if (_histReset) { _histReset = false; _histFill = 0; _histPos = 0; }
+                if (history) SnapshotHistory();
+                var hist = _histChunk; int histPairs = history ? _histFill : 0;
+                System.Threading.Tasks.Parallel.ForEach(snap, ch => FeedDeep(ch, buf, pairs, hist, histPairs));
+            }
+            AddHistory(iq, pairs);
+        }
+
+        /// <summary>
+        /// DeepCW di un canale: se ha appena cominciato riceve prima gli ultimi secondi di IQ (a pezzi, come in diretta),
+        /// così il nominativo dato all'inizio non si perde; poi il blocco nuovo.
+        /// </summary>
+        private void FeedDeep(SkimmerChannel ch, float[] buf, int pairs, float[] hist, int histPairs)
+        {
+            var down = ch.Down; var deep = ch.Deep;
+            if (down == null || deep == null) return;
+            if (ch.NeedsHistory)
+            {
+                ch.NeedsHistory = false;
+                const int Piece = 4800;
+                for (int p = 0; p < histPairs; p += Piece)
+                {
+                    int n = Math.Min(Piece, histPairs - p);
+                    deep.Process(down.Process(new ReadOnlySpan<float>(hist, 2 * p, 2 * n), n));
+                }
+            }
+            {
                 var audio = down.Process(buf, pairs);
                 if (!double.IsNaN(ch.FineHz))
                 {
@@ -193,8 +239,40 @@ namespace HfSunSdr.Dsp
                     if (Math.Abs(t - deep.TargetHz) > 3) deep.TargetHz = t;
                 }
                 deep.Process(audio);
-            });
+            }
         }
+
+        /// <summary>Gli ultimi <see cref="HistorySeconds"/> di IQ, in un anello (thread dell'audio).</summary>
+        private void AddHistory(ReadOnlySpan<float> iq, int pairs)
+        {
+            int cap = (int)(SampleRate * HistorySeconds);
+            if (_histReset) { _histReset = false; _histFill = 0; _histPos = 0; }
+            if (cap <= 0) return;
+            if (_history.Length != 2 * cap) { _history = new float[2 * cap]; _histPos = 0; _histFill = 0; }
+            int p = Math.Max(0, pairs - cap);
+            while (p < pairs)
+            {
+                int n = Math.Min(pairs - p, cap - _histPos);
+                iq.Slice(2 * p, 2 * n).CopyTo(new Span<float>(_history, 2 * _histPos, 2 * n));
+                _histPos = (_histPos + n) % cap; p += n;
+                _histFill = Math.Min(cap, _histFill + n);
+            }
+        }
+
+        /// <summary>Copia in ordine (dal più vecchio) dell'anello, per i canali che cominciano adesso.</summary>
+        private void SnapshotHistory()
+        {
+            int cap = _history.Length / 2;
+            if (_histChunk.Length < 2 * _histFill) _histChunk = new float[2 * cap];
+            int start = (_histPos - _histFill + cap) % cap;
+            int first = Math.Min(_histFill, cap - start);
+            Array.Copy(_history, 2 * start, _histChunk, 0, 2 * first);
+            if (first < _histFill) Array.Copy(_history, 0, _histChunk, 2 * first, 2 * (_histFill - first));
+        }
+
+        /// <summary>L'IQ vecchio è di un'altra parte della banda (centro cambiato).</summary>
+        private void ForgetHistory() => _histReset = true;
+        private volatile bool _histReset;
 
         private void Analyze()
         {
@@ -228,7 +306,7 @@ namespace HfSunSdr.Dsp
                     float l = _pow[(k - 1 + n) % n], r = _pow[(k + 1) % n];
                     float side = l > r ? l : r;
                     ch.Decoder.PushEnvelope(Math.Sqrt(m + side * 0.5f));
-                    if (ch.Decoder.KeyDown) ch.LastActiveTick = _tick;
+                    if (ch.Decoder.KeyDown && !ch.Paused) ch.LastActiveTick = _tick;
                 }
             }
 
@@ -270,7 +348,21 @@ namespace HfSunSdr.Dsp
                     float h = _avg[k];
                     if (h < _floor[k] * thr) continue;
                     if (h < _avg[k - 1] || h < _avg[k + 1] || h < _avg[(k - 2 + n) % n] || h < _avg[(k + 2) % n]) continue;
-                    if (Near(k) != null) continue;
+                    if (Near(k) is { } near)
+                    {
+                        // una stazione in pausa riprende se il segnale torna sulla sua riga (o su quella accanto);
+                        // un segnale nuovo poco più in là prende il suo posto (la riga vecchia esce)
+                        if (!near.Paused) continue;
+                        int dist = Math.Abs(((k - near.Bin) % n + n + n / 2) % n - n / 2);
+                        if (dist <= 1)
+                        {
+                            if (dist == 1 && _byBin[k] == null) { _byBin[near.Bin] = null; _byBin[k] = near; Place(near, k); near.FineHz = double.NaN; }
+                            near.Paused = false; near.LastActiveTick = _tick;
+                            continue;
+                        }
+                        RemoveChannel(near);
+                        if (Near(k) != null) continue;
+                    }
                     if (_channels.Count >= MaxChannels) break;
                     var ch = new SkimmerChannel(_nextId++, k, TickMs) { LastActiveTick = _tick };
                     Place(ch, k);
@@ -283,6 +375,7 @@ namespace HfSunSdr.Dsp
                 // segnali che si sono spostati di una riga: si ricentrano sul massimo
                 foreach (var ch in _channels)
                 {
+                    if (ch.Paused) continue;   // in pausa la riga ha solo rumore: si resta dove era la stazione
                     int k = ch.Bin, best = k;
                     for (int d = -1; d <= 1; d += 2)
                     {
@@ -298,14 +391,13 @@ namespace HfSunSdr.Dsp
                     var other = Near(ch.Bin, ch);
                     if (other == null) continue;
                     var loser = other.CharCount > ch.CharCount || (other.CharCount == ch.CharCount && _avg[other.Bin] >= _avg[ch.Bin]) ? ch : other;
-                    _channels.Remove(loser);
-                    if (_byBin[loser.Bin] == loser) _byBin[loser.Bin] = null;
-                    try { ChannelRemoved?.Invoke(loser); } catch { }
+                    RemoveChannel(loser);
                     i = Math.Min(i, _channels.Count);
                 }
                 // frequenza fine (interpolazione parabolica sulla potenza media) e canali per DeepCW
                 foreach (var ch in _channels)
                 {
+                    if (ch.Paused) continue;
                     int k = ch.Bin;
                     double y0 = Math.Log(_avg[(k - 1 + n) % n] + 1e-30), y1 = Math.Log(_avg[k] + 1e-30), y2 = Math.Log(_avg[(k + 1) % n] + 1e-30);
                     double den = y0 - 2 * y1 + y2;
@@ -318,20 +410,25 @@ namespace HfSunSdr.Dsp
                 if (DeepModel != null) AssignDeep();
                 else if (_deepSnap.Length > 0)
                 {
-                    foreach (var ch in _channels) { ch.Deep = null; ch.Down = null; ch.DeepChars = 0; }
+                    foreach (var ch in _channels) { ch.Deep = null; ch.Down = null; ch.DeepChars = 0; ch.NeedsHistory = false; }
                     _deepSnap = Array.Empty<SkimmerChannel>();
                 }
                 // segnali spariti
+                // segnali spariti: chi ha dato testo va prima in pausa (resta nell'elenco), poi esce; gli altri escono
                 long drop = (long)(DropAfterSeconds * 1000 / TickMs);
+                long pause = (long)(PauseAfterSeconds * 1000 / TickMs), pausedDrop = (long)(PausedDropSeconds * 1000 / TickMs);
                 for (int i = _channels.Count - 1; i >= 0; i--)
                 {
                     var ch = _channels[i];
-                    if (_tick - ch.LastActiveTick > drop && _tick - ch.LastTextTick > drop)
+                    long quiet = Math.Min(_tick - ch.LastActiveTick, _tick - ch.LastTextTick);
+                    bool hasText = ch.CharCount >= PauseMinChars;
+                    if (hasText && !ch.Paused && quiet > pause)
                     {
-                        _channels.RemoveAt(i);
-                        if (_byBin[ch.Bin] == ch) _byBin[ch.Bin] = null;
-                        try { ChannelRemoved?.Invoke(ch); } catch { }
+                        ch.Paused = true;
+                        ch.Down = null;   // DeepCW libero per un'altra stazione; il flusso resta per il testo e i nominativi
+                        ch.NeedsHistory = false;
                     }
+                    if (hasText ? quiet > pausedDrop : quiet > drop) RemoveChannel(ch);
                 }
             }
         }
@@ -343,26 +440,30 @@ namespace HfSunSdr.Dsp
         private void AssignDeep()
         {
             int have = 0;
-            foreach (var ch in _channels) if (ch.Deep != null) have++;
+            foreach (var ch in _channels) if (ch.HasDeep) have++;
             if (have < MaxDeepChannels)
             {
                 var cand = new List<SkimmerChannel>();
                 foreach (var ch in _channels)
-                    if (ch.Deep == null && !double.IsNaN(ch.FineHz)) cand.Add(ch);
+                    if (!ch.HasDeep && !ch.Paused && !double.IsNaN(ch.FineHz)) cand.Add(ch);
                 cand.Sort((a, b) => _avg[b.Bin].CompareTo(_avg[a.Bin]));
                 foreach (var ch in cand)
                 {
                     if (have >= MaxDeepChannels) break;
                     ch.Down = new ChannelDownconverter(SampleRate, ch.FineHz);
-                    var d = new DeepCwStream(DeepModel!, ChannelDownconverter.AudioHz, DeepStepSeconds);
-                    var c = ch;
-                    d.Text += t => OnDeepText(c, t);
-                    ch.Deep = d;
+                    if (ch.Deep == null)
+                    {
+                        var d = new DeepCwStream(DeepModel!, ChannelDownconverter.AudioHz, DeepStepSeconds);
+                        var c = ch;
+                        d.Text += t => OnDeepText(c, t);
+                        ch.Deep = d;
+                    }
+                    ch.NeedsHistory = HistorySeconds > 0;   // anche alla ripresa dopo una pausa: l'inizio della chiamata
                     have++;
                 }
             }
             var snap = new List<SkimmerChannel>();
-            foreach (var ch in _channels) if (ch.Deep != null) snap.Add(ch);
+            foreach (var ch in _channels) if (ch.HasDeep) snap.Add(ch);
             _deepSnap = snap.ToArray();
         }
 
@@ -387,6 +488,13 @@ namespace HfSunSdr.Dsp
             try { Text?.Invoke(ch, t); } catch { }
         }
 
+        private void RemoveChannel(SkimmerChannel ch)
+        {
+            _channels.Remove(ch);
+            if (_byBin[ch.Bin] == ch) _byBin[ch.Bin] = null;
+            try { ChannelRemoved?.Invoke(ch); } catch { }
+        }
+
         private SkimmerChannel? Near(int k, SkimmerChannel? except = null)
         {
             int n = FftSize;
@@ -409,6 +517,7 @@ namespace HfSunSdr.Dsp
         /// <summary>Aggiorna la frequenza reale di tutti i segnali quando cambia il centro.</summary>
         public void SetCenter(long hz)
         {
+            if (hz != CenterHz) ForgetHistory();
             CenterHz = hz;
             lock (_lock) foreach (var ch in _channels) Place(ch, ch.Bin);
         }
@@ -422,6 +531,7 @@ namespace HfSunSdr.Dsp
                 _channels.Clear();
                 _deepSnap = Array.Empty<SkimmerChannel>();
                 Array.Clear(_byBin);
+                ForgetHistory();
                 Array.Clear(_hold);
                 Array.Clear(_avg);
             }
@@ -443,7 +553,7 @@ namespace HfSunSdr.Dsp
             {
                 string w = ch.Word.ToString();
                 ch.Word.Clear();
-                if (Is599(w) && ch.Deep == null) { try { Report599?.Invoke(ch, w); } catch { } }
+                if (Is599(w) && !ch.HasDeep) { try { Report599?.Invoke(ch, w); } catch { } }
             }
             else if (ch.Word.Length < 12) ch.Word.Append(t);
             try { Text?.Invoke(ch, t); } catch { }

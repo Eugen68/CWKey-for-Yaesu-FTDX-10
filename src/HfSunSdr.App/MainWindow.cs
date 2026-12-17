@@ -59,6 +59,9 @@ namespace HfSunSdr.App
         private IBrush _rowBrush = Brushes.Transparent;
         /// <summary>Fondo della riga: chiaro quando il mouse è sulla sua tacca nella striscia della banda.</summary>
         public IBrush RowBrush { get => _rowBrush; set { if (ReferenceEquals(_rowBrush, value)) return; _rowBrush = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowBrush))); } }
+        private double _opacity = 1;
+        /// <summary>Riga attenuata quando la stazione è in pausa (tace, ma il suo testo resta).</summary>
+        public double RowOpacity { get => _opacity; set { if (_opacity == value) return; _opacity = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowOpacity))); } }
         public event PropertyChangedEventHandler? PropertyChanged;
         private void Set(ref string f, string v, string n)
         {
@@ -512,6 +515,7 @@ namespace HfSunSdr.App
                 g.ContextMenu = menu;
                 g.Background = Brushes.Transparent;   // il clic destro arriva anche negli spazi vuoti della riga
                 g.Bind(Panel.BackgroundProperty, new Binding("RowBrush"));   // chiaro col mouse sulla tacca nella striscia
+                g.Bind(Visual.OpacityProperty, new Binding("RowOpacity"));    // stazione in pausa: attenuata
                 // mouse sulla riga: triangolo verde sotto la sua stazione nella striscia della banda
                 // e se la striscia è ingrandita e la stazione è fuori vista, la striscia scorre fino a lei
                 g.PointerEntered += (_, _) => { if (g.DataContext is SkimmerRow row) { if (_stripMark != null) _stripMark.MarkHz = row.FrequencyHz; _strip.Reveal(row.FrequencyHz); } };
@@ -1810,6 +1814,8 @@ namespace HfSunSdr.App
                 r.Wpm = c.Wpm.ToString("0", CultureInfo.InvariantCulture);
                 r.Text = text.Length > 60 ? text[^60..] : text;
                 r.FullText = text;
+                r.RowOpacity = c.Paused ? 0.45 : 1;
+                if (c.Paused) continue;   // in pausa: niente spot (la stazione tace)
                 if (call != null) _engine.SpotServer?.Spot(c.FrequencyHz, call, c.SnrDb, c.Wpm, text.Contains("CQ"));
                 if (call != null && AppSettings.InExpert(_s.SpotsWhere) && _engine.Tci?.Ready == true && (!_spotted.TryGetValue(c.Id, out var sc) || sc != call))
                 {
@@ -1829,7 +1835,12 @@ namespace HfSunSdr.App
                 r.Mark2 = arrows && r.Mark1 == "" && _reports.Count > 1 && Math.Abs(_reports[1].hz - r.FrequencyHz) < 80 ? "▶" : "";
             }
             _strip.Stations.Clear();
-            foreach (var c in chans) _strip.Stations.Add((c.FrequencyHz, stationCalls.TryGetValue(c.Id, out var sc2) ? sc2 : ""));
+            _strip.Paused.Clear();
+            foreach (var c in chans)
+            {
+                _strip.Stations.Add((c.FrequencyHz, stationCalls.TryGetValue(c.Id, out var sc2) ? sc2 : ""));
+                if (c.Paused) _strip.Paused.Add(c.FrequencyHz);
+            }
             // pile-up riconosciuto dai segnali dello skimmer
             var pile = !AutoPileup ? null : HfSunSdr.Spots.PileupDetector.Detect(chans.Select(c => (c.FrequencyHz, c.Text, stationCalls.TryGetValue(c.Id, out var pc) ? pc : (string?)null)).ToList());
             bool wasActive = PileActive;
@@ -1845,7 +1856,7 @@ namespace HfSunSdr.App
             _stripMark?.InvalidateVisual();
             int logs = _engine.SpotServer?.ClientCount ?? 0;
             int deepN = sk.DeepChannelCount;
-            _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");
+            _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (sk.PausedCount is int pz && pz > 0 ? Lang.T($" · {pz} in pausa", $" · {pz} paused", $" · {pz} en pausa", $" · {pz} en pause", $" · на паузе: {pz}", $" · {pz} pausiert") : "") + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");
         }
 
         /// <summary>Il file .adi dei QSO: quello scelto in ⚙ oppure Documenti › CWKey › cwkey.adi.</summary>
@@ -1931,6 +1942,7 @@ namespace HfSunSdr.App
             if (text.Length > 70) text = "…" + text[^70..];
             string head = row.Call.Length > 0 ? $"{row.Freq}  {row.Call}" : row.Freq;
             if (row.Country.Length > 0) head += $"  ({row.Country})";
+            if (row.RowOpacity < 1) head += Lang.T("  · in pausa", "  · paused", "  · en pausa", "  · en pause", "  · пауза", "  · pausiert");
             ToolTip.SetTip(_strip, text.Length > 0 ? head + "\n" + text : head);
             ToolTip.SetIsOpen(_strip, true);
         }

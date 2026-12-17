@@ -31,6 +31,8 @@ namespace HfSunSdr.App
         /// <summary>Si ascolta il VFO B (FTDX10 con VFO B in primo piano): le etichette si scambiano.</summary>
         public bool RxOnB { get; set; }
         public List<(long hz, string call)> Stations { get; } = new();
+        /// <summary>Frequenze delle stazioni in pausa (tacca grigia).</summary>
+        public HashSet<long> Paused { get; } = new();
         /// <summary>Spot del DX cluster (scritti in azzurro, sotto i segnali decodificati).</summary>
         public List<(long hz, string call)> ClusterSpots { get; } = new();
         /// <summary>Ultimi rapporti 599: [0] l'ultimo, [1] il penultimo.</summary>
@@ -51,6 +53,7 @@ namespace HfSunSdr.App
         };
         private static readonly IPen GlowPen = new Pen(new SolidColorBrush(Color.FromArgb(60, 120, 220, 255)), 3, lineJoin: PenLineJoin.Round);
         private static readonly IPen LinePen = new Pen(new SolidColorBrush(Color.FromArgb(235, 170, 235, 255)), 1, lineJoin: PenLineJoin.Round);
+        private static readonly IBrush PausedBrush = new SolidColorBrush(Color.FromArgb(150, 150, 150, 150));
         private static readonly IPen GridPen = new Pen(new SolidColorBrush(Color.FromArgb(28, 160, 200, 255)), 1);
         public static readonly IBrush NextBrush = new SolidColorBrush(Color.FromRgb(0, 229, 255));
         public event Action<long>? LeftClicked;
@@ -206,6 +209,7 @@ namespace HfSunSdr.App
                 double x = X(hz);
                 if (x < 0 || x > w) continue;
                 var cb = call.Length > 0 ? CallColor?.Invoke(call) : null;
+                if (Paused.Contains(hz)) cb = PausedBrush;
                 ctx.DrawLine(cb != null ? new Pen(cb, 2) : stPen, new Point(x, h - (cb != null ? 9 : 6)), new Point(x, h));
             }
             // stazione sotto il mouse: tacca alta e chiara
