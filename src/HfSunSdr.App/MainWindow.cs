@@ -89,6 +89,32 @@ namespace HfSunSdr.App
         private readonly AppSettings _s;
         private readonly Engine _engine;
         private readonly HWaterfall _wf = new();
+        // suono dall'SDR: filtro, AGC e volume nella barra della decodifica
+        private readonly TextBlock _sdrLabel = new() { Text = "SDR", FontSize = 10, Foreground = Brushes.Gray, VerticalAlignment = VerticalAlignment.Center };
+        private readonly Button _sdrFilter = new() { Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        private readonly ToggleButton _sdrMute = new() { Content = "Mute", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        private readonly ToggleButton _sdrAgc = new() { Content = "AGC M", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+
+        /// <summary>«AGC F», «AGC M», «AGC S» o «AGC off».</summary>
+        private string AgcLabel() => !_s.SdrAudioAgc ? "AGC off" : _s.SdrAudioAgcSpeed switch { 1 => "AGC F", 3 => "AGC S", _ => "AGC M" };
+        private readonly Slider _sdrVol = new() { Minimum = 0, Maximum = 100, Width = 70, MinHeight = 0, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, -6, 0, -6), VerticalAlignment = VerticalAlignment.Center };
+        private bool _sdrSync;
+
+        /// <summary>La barra mostra i valori delle impostazioni (dopo ⚙ o il menu della riga).</summary>
+        private void SyncSdrBar()
+        {
+            _sdrSync = true;
+            _sdrFilter.Content = $"{_s.SdrAudioWidth} Hz";
+            _sdrAgc.IsChecked = _s.SdrAudioAgc;
+            _sdrAgc.Content = AgcLabel();
+            _sdrMute.IsChecked = _s.SdrAudioMute;
+            _sdrMute.Foreground = _s.SdrAudioMute ? Brushes.OrangeRed : null;
+            if (!_s.SdrAudioMute) _sdrMute.ClearValue(TemplatedControl.ForegroundProperty);
+            _sdrVol.Value = _s.SdrAudioVolume;
+            foreach (var c in new Control[] { _sdrMute, _sdrLabel, _sdrFilter, _sdrAgc, _sdrVol }) c.IsVisible = _s.SdrAudioOn;
+            _sdrSync = false;
+        }
+
         private readonly Slider _white = new() { Minimum = 0, Maximum = 100, Width = 70, MinHeight = 0, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, -6, 0, -6), VerticalAlignment = VerticalAlignment.Center };
         private LayoutTransformControl? _zoomHost;
         private readonly TextBox _tx, _call;
@@ -457,7 +483,25 @@ namespace HfSunSdr.App
             var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 2, 0) };
             clear.Margin = new Thickness(0);
             var whiteLabel = new TextBlock { Text = "☀", FontSize = 11, Foreground = Brushes.Gray, VerticalAlignment = VerticalAlignment.Center };
-            tools.Children.AddRange(new Control[] { whiteLabel, _white, _cluster, _afc, rec, clear });
+            ToolTip.SetTip(_sdrFilter, Lang.T("Filtro del suono dall'SDR (stazione seguita con clic destro su una riga dello skimmer): clic per 250 / 500 / 1000 Hz", "Filter of the sound from the SDR (station followed with right-click on a skimmer row): click for 250 / 500 / 1000 Hz"));
+            ToolTip.SetTip(_sdrAgc, Lang.T("AGC del suono dall'SDR, un clic per volta: F veloce (0,25 s) → M medio (1 s) → S lento (3 s) → off (il guadagno resta fermo) → F. Veloce per i segnali che sbattono (QSB, QRN), lento per un ascolto più pieno",
+                "AGC of the sound from the SDR, one click at a time: F fast (0.25 s) → M medium (1 s) → S slow (3 s) → off (the gain stays where it is) → F. Fast for fluttering signals (QSB, QRN), slow for a fuller sound"));
+            ToolTip.SetTip(_sdrVol, Lang.T("Volume del suono dall'SDR", "Volume of the sound from the SDR"));
+            _sdrFilter.Click += (_, _) => { _s.SdrAudioWidth = _s.SdrAudioWidth switch { 250 => 500, 500 => 1000, _ => 250 }; _dirty = true; SyncSdrBar(); };
+            _sdrAgc.Click += (_, _) =>
+            {
+                // F → M → S → off → F
+                if (!_s.SdrAudioAgc) { _s.SdrAudioAgc = true; _s.SdrAudioAgcSpeed = 1; }
+                else if (_s.SdrAudioAgcSpeed >= 3) _s.SdrAudioAgc = false;
+                else _s.SdrAudioAgcSpeed = Math.Max(1, _s.SdrAudioAgcSpeed) + 1;
+                _dirty = true; SyncSdrBar();
+            };
+            ToolTip.SetTip(_sdrMute, Lang.T("Suono dall'SDR muto / acceso (il volume resta quello scelto)", "Sound from the SDR muted / on (the volume stays as set)"));
+            _sdrMute.Click += (_, _) => { _s.SdrAudioMute = _sdrMute.IsChecked == true; _dirty = true; SyncSdrBar(); };
+            _sdrVol.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty && !_sdrSync) { _s.SdrAudioVolume = (int)Math.Round(_sdrVol.Value); _dirty = true; } };
+            SyncSdrBar();
+            var sdrGap = new Border { Width = 8 };
+            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, sdrGap, whiteLabel, _white, _cluster, _afc, rec, clear });
             // DX Alert, Pile Up e Contest stanno nella riga sotto la barra (a sinistra), sia in Decodifica sia in Skimmer
             foreach (var mb in new TemplatedControl[] { _hunt, _pileBtn, _contest, _b599 }) mb.FontSize = 10;
             _modeBox.Children.AddRange(new Control[] { _hunt, _pileBtn, _contest, _b599 });
@@ -533,12 +577,47 @@ namespace HfSunSdr.App
                     {
                         // ascolto dall'SDR: il testo del canale nella finestra di decodifica, la radio resta dov'è
                         bool on = _engine.ListenId == row.Id;
+                        bool heard = Monitoring(row);
+                        var monitor = new MenuItem { Header = heard ? Lang.T("Ferma il monitor (suono dall'SDR)", "Stop monitor (sound from the SDR)") : Lang.T($"Monitor {(c.Length > 0 ? c : Qrg(hz))} (suono dall'SDR)", $"Monitor {(c.Length > 0 ? c : Qrg(hz))} (sound from the SDR)"), IsEnabled = _s.SdrAudioOn };
+                        ToolTip.SetTip(monitor, Lang.T("Si sente la stazione dal PC, presa dal flusso IQ dell'SDR; la radio e la decodifica restano dove sono. Un altro Monitor passa il suono all'altra stazione",
+                            "The station is heard from the PC, taken from the SDR IQ stream; the radio and the decoding stay where they are. Another Monitor moves the sound to that station"));
+                        monitor.Click += (_, _) => { if (heard) StopMonitor(Lang.T("fermato", "stopped")); else StartMonitor(row.FrequencyHz, row.Id, row.Call, fromQsy: false, ofFollow: false); };
                         var listen = new MenuItem { Header = on ? Lang.T("Smetti di seguire sull'SDR (torna alla radio)", "Stop following on the SDR (back to the radio)") : Lang.T($"Segui {(c.Length > 0 ? c : Qrg(hz))} sull'SDR (la radio resta qui)", $"Follow {(c.Length > 0 ? c : Qrg(hz))} on the SDR (the radio stays here)") };
                         ToolTip.SetTip(listen, Lang.T("Il testo che lo skimmer decodifica su quel segnale va nella finestra di decodifica, senza muovere la radio. Torna alla radio: lo stesso menu, Esc, oppure una QSY",
                             "The text the skimmer decodes on that signal goes to the decode window, without moving the radio. Back to the radio: the same menu, Esc, or a QSY"));
                         listen.Click += (_, _) => { if (on) StopListen(Lang.T("fermato", "stopped")); else StartListen(row); };
                         if (items.Count > 0) items.Add(new Separator());
+                        items.Add(monitor);
                         items.Add(listen);
+                        // mentre si sente: filtro, volume e AGC del suono dall'SDR, senza aprire ⚙
+                        if (heard && _engine.SdrAudioDevice != null)
+                        {
+                            var filt = new List<MenuItem>();
+                            foreach (int fw in new[] { 250, 500, 1000 })
+                            {
+                                var mi = new MenuItem { Header = (_s.SdrAudioWidth == fw ? "✓ " : "    ") + fw + " Hz" };
+                                mi.Click += (_, _) => { _s.SdrAudioWidth = fw; _s.Save(); SyncSdrBar(); };
+                                filt.Add(mi);
+                            }
+                            items.Add(new MenuItem { Header = Lang.T($"Filtro SDR: {_s.SdrAudioWidth} Hz", $"SDR filter: {_s.SdrAudioWidth} Hz"), ItemsSource = filt });
+                            var vols = new List<MenuItem>();
+                            foreach (int v in new[] { 20, 40, 60, 70, 80, 100 })
+                            {
+                                var mi = new MenuItem { Header = (_s.SdrAudioVolume == v ? "✓ " : "    ") + v + " %" };
+                                mi.Click += (_, _) => { _s.SdrAudioVolume = v; _s.Save(); SyncSdrBar(); };
+                                vols.Add(mi);
+                            }
+                            items.Add(new MenuItem { Header = Lang.T($"Volume SDR: {_s.SdrAudioVolume} %", $"SDR volume: {_s.SdrAudioVolume} %"), ItemsSource = vols });
+                            var agcs = new List<MenuItem>();
+                            foreach (var (sp, name) in new[] { (1, Lang.T("Veloce (0,25 s)", "Fast (0.25 s)")), (2, Lang.T("Medio (1 s)", "Medium (1 s)")), (3, Lang.T("Lento (3 s)", "Slow (3 s)")), (0, Lang.T("Spento", "Off")) })
+                            {
+                                bool cur = sp == 0 ? !_s.SdrAudioAgc : _s.SdrAudioAgc && _s.SdrAudioAgcSpeed == sp;
+                                var mi = new MenuItem { Header = (cur ? "✓ " : "    ") + name };
+                                mi.Click += (_, _) => { if (sp == 0) _s.SdrAudioAgc = false; else { _s.SdrAudioAgc = true; _s.SdrAudioAgcSpeed = sp; } _s.Save(); SyncSdrBar(); };
+                                agcs.Add(mi);
+                            }
+                            items.Add(new MenuItem { Header = Lang.T($"AGC SDR: {AgcLabel()[4..]}", $"SDR AGC: {AgcLabel()[4..]}"), ItemsSource = agcs });
+                        }
                     }
                     if (_engine.LockedCall(hz) is { } locked)
                     {
@@ -1009,6 +1088,8 @@ namespace HfSunSdr.App
             _engine.ListenEnded = false;
             _engine.ListenId = r.Id;
             _listenHz = r.FrequencyHz;
+            // già in Monitor sulla stessa stazione: il suono resta com'è (nessuna ripartenza) e resta acceso anche uscendo da Follow
+            if (!Monitoring(r)) StartMonitor(r.FrequencyHz, r.Id, r.Call, fromQsy: false, ofFollow: true);
             _listenCall = r.Call;
             _listenRadioHz = _engine.Tci?.FreqA ?? 0;
             if (!string.IsNullOrEmpty(r.Call)) _call!.Text = r.Call;
@@ -1024,6 +1105,7 @@ namespace HfSunSdr.App
         {
             if (_engine.ListenId == 0 && !_engine.ListenEnded) return;
             _engine.ListenId = 0;
+            if (_monOfFollow) StopMonitor(null);   // si esce da Follow: anche il suono si ferma
             _engine.ListenEnded = false;
             if (why != null)
             {
@@ -1036,6 +1118,45 @@ namespace HfSunSdr.App
         }
 
         private long _listenHz, _listenRadioHz;
+        // Monitor: il suono di una stazione dall'SDR (con Follow, dopo una QSY dallo skimmer o dal menu)
+        private long _monHz, _monRadioHz;
+        private string _monCall = "";
+        private bool _monFromQsy, _monOfFollow;
+        private int _lastGaps, _lastDrops;
+
+        /// <summary>Si sente dall'SDR la stazione a <paramref name="hz"/> (al posto di quella di prima).</summary>
+        private void StartMonitor(long hz, int id, string call, bool fromQsy, bool ofFollow)
+        {
+            if (!_s.SdrAudioOn) return;
+            _engine.ListenHz = hz;
+            _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
+            _engine.MonitorLost = false;
+            _engine.MonitorId = id;
+            if (_engine.StartSdrAudio() is { } err)
+            {
+                _engine.MonitorId = 0; _engine.ListenHz = 0; _monHz = 0;
+                Log(Lang.T("Suono dall'SDR: ", "Sound from the SDR: ") + err);
+                return;
+            }
+            _monHz = hz; _monCall = call ?? ""; _monFromQsy = fromQsy; _monOfFollow = ofFollow;
+            _monRadioHz = fromQsy ? hz : _engine.Tci?.FreqA ?? 0;
+            Log(Lang.T($"Monitor {Qrg(hz)} {_monCall}: suono dall'SDR su «{_engine.SdrAudioDevice}»", $"Monitor {Qrg(hz)} {_monCall}: sound from the SDR on \"{_engine.SdrAudioDevice}\""));
+        }
+
+        /// <summary>Spegne il suono dall'SDR.</summary>
+        private void StopMonitor(string? why)
+        {
+            if (_monHz == 0 && _engine.SdrAudioDevice == null) return;
+            long was = _monHz;
+            _engine.MonitorId = 0;
+            _engine.ListenHz = 0;
+            _engine.StopSdrAudio();
+            _monHz = 0; _monOfFollow = false; _monFromQsy = false;
+            if (why != null) Log(Lang.T($"Monitor {Qrg(was)} fermato: {why}", $"Monitor {Qrg(was)} stopped: {why}"));
+        }
+
+        /// <summary>La riga è quella che si sente dall'SDR.</summary>
+        private bool Monitoring(SkimmerRow r) => _monHz != 0 && (_engine.MonitorId == r.Id || Math.Abs(_monHz - r.FrequencyHz) <= 60);
         private string? _baseTitle;
         private string _listenCall = "";
 
@@ -1050,6 +1171,7 @@ namespace HfSunSdr.App
         {
             if (r.FrequencyHz <= 0) return;
             StopListen(null);
+            StartMonitor(r.FrequencyHz, r.Id, r.Call, fromQsy: true, ofFollow: false);   // la stazione si sente anche dall'SDR
             if (!string.IsNullOrEmpty(r.Call))
             {
                 _call!.Text = r.Call;
@@ -1104,6 +1226,8 @@ namespace HfSunSdr.App
             // lo skimmer si accende aprendo la sua scheda e poi resta acceso anche nella decodifica e nelle macro:
             // l'elenco, gli spot verdi e i 599 continuano ad arrivare. Si spegne solo con il suo tasto.
             if (tab == 1 && !_engine.SkimmerOn) SetSkimmerOn(true);
+            // di nuovo nello Skimmer: si esce da Follow (il testo torna dalla radio, il suono acceso da Follow si spegne)
+            if (tab == 1 && _engine.ListenId != 0) StopListen(Lang.T("di nuovo lo skimmer", "back to the skimmer"));
         }
 
         private void SetSkimmerOn(bool on)
@@ -1119,6 +1243,7 @@ namespace HfSunSdr.App
 
         private void ApplySettings()
         {
+            SyncSdrBar();
             _strip.DragMovesCenter = _s.MoveDdsCenter && !_s.IsFlex && !_s.IsIcom;
             var rx = _engine.Receiver;
             rx.AutoTrack = _s.AutoTrack;
@@ -1714,6 +1839,35 @@ namespace HfSunSdr.App
             if (any && _decodePanel.IsVisible) _wf.InvalidateVisual();
 
             if (_engine.ListenEnded) StopListen(Lang.T("la stazione non c'è più", "the station is gone"));
+            // la stazione seguita: lo skimmer ne affina la frequenza, il suono la segue; il tono è quello della radio
+            if (_monHz != 0 && _ticks % 5 == 2 && _engine.Skimmer is { } lsk)
+            {
+                HfSunSdr.Dsp.SkimmerChannel? mc = null;
+                var chs = lsk.Channels;
+                foreach (var lc in chs) if (lc.Id == _engine.MonitorId && !_engine.MonitorLost) { mc = lc; break; }
+                if (mc == null)
+                {
+                    // il canale non c'è più (pausa lunga, centro cambiato): si riaggancia quello sulla stessa frequenza
+                    foreach (var lc in chs) if (Math.Abs(lc.FrequencyHz - _monHz) <= 60 && (mc == null || Math.Abs(lc.FrequencyHz - _monHz) < Math.Abs(mc.FrequencyHz - _monHz))) mc = lc;
+                    if (mc != null) { _engine.MonitorId = mc.Id; _engine.MonitorLost = false; }
+                }
+                if (mc != null) { _monHz = mc.FrequencyHz; _engine.ListenHz = mc.FrequencyHz; }
+                _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
+            }
+            // ogni 10 s, se il suono dall'SDR ha avuto buchi o salti, lo dice (con il carico dello skimmer)
+            if (_monHz != 0 && _ticks % 100 == 7)
+            {
+                var (gaps, drops) = _engine.SdrAudioStats;
+                if (gaps != _lastGaps || drops != _lastDrops)
+                {
+                    Log(Lang.T($"Suono dall'SDR: {gaps - _lastGaps} buchi, {drops - _lastDrops} salti negli ultimi 10 s (skimmer {_engine.SkimmerLoad * 100:0} %)",
+                        $"Sound from the SDR: {gaps - _lastGaps} gaps, {drops - _lastDrops} skips in the last 10 s (skimmer {_engine.SkimmerLoad * 100:0} %)"));
+                    _lastGaps = gaps; _lastDrops = drops;
+                }
+            }
+            // dopo una QSY dallo skimmer il suono è della stazione della radio: girata la manopola, si spegne
+            if (_monHz != 0 && _monFromQsy && DateTime.UtcNow > _selfQsyUntil && _engine.Tci?.FreqA is long mfa && mfa > 0 && Math.Abs(mfa - _monRadioHz) >= QsyMinHz)
+                StopMonitor(Lang.T("QSY della radio", "radio QSY"));
             // la radio ha cambiato frequenza (manopola, QSY): la decodifica torna alla radio
             if (_engine.ListenId != 0 && _engine.Tci?.FreqA is long fa && fa > 0 && _listenRadioHz > 0 && Math.Abs(fa - _listenRadioHz) >= QsyMinHz)
                 StopListen(Lang.T("QSY della radio", "radio QSY"));

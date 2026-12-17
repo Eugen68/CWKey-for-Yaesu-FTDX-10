@@ -569,16 +569,78 @@ namespace HfSunSdr.App
                 sk.Allowed = Settings.SkimCwSegments ? CwSegments.Contains : null;
                 sk.SpectrumRow += r => LastSkimmerRow = (float[])r.Clone();
                 sk.ShownText += (ch, t) => { if (ch.Id == ListenId) RxText.Enqueue(t); };
-                sk.ChannelRemoved += ch => { if (ch.Id == ListenId) { ListenId = 0; ListenEnded = true; } };
+                sk.ChannelRemoved += ch => { if (ch.Id == ListenId) { ListenId = 0; ListenEnded = true; } if (ch.Id == MonitorId) MonitorLost = true; };
                 sk.Report599 += (ch, _) => Reports.Enqueue((ch.FrequencyHz, (HfSunSdr.Brand.NewEngine ? CallOf(ch, ch.Text) : Morse.Callsign.Find(ch.Text)) ?? ""));
                 Skimmer = sk;
             }
             if (sk.CenterHz != center) { sk.Clear(); sk.SetCenter(center); }
+            // il suono prima dello skimmer: arriva alla scheda audio senza aspettare FFT e DeepCW
+            if (_sdrAudio is { } au && ListenHz > 0)
+            {
+                if (au.InRate != rate) _sdrAudio = au = new SdrAudio(rate, _audioRing) { PitchHz = au.PitchHz };
+                au.Tune(ListenHz, center, sk.Mirror);
+                au.WidthHz = Settings.SdrAudioWidth;
+                au.Volume = Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 100) / 100.0;
+                au.Agc = Settings.SdrAudioAgc;
+                au.AgcDecaySeconds = Settings.SdrAudioAgcSeconds;
+                au.PitchHz = SdrAudioPitch;
+                au.Process(iq, pairs);
+            }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             sk.Process(iq, pairs);
             _skBusy += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds;
             _skAudio += pairs / (double)rate;
             if (_skAudio >= 2) { SkimmerLoad = _skBusy / _skAudio; _skBusy = _skAudio = 0; AdaptDeep(sk); }
+        }
+
+        private SdrAudio? _sdrAudio;
+        // scorta di 0,15 s (l'IQ arriva a blocchi), al massimo 0,5 s di ritardo
+        private readonly AudioRing _audioRing = new(SdrAudio.OutRate, 0.5, 0.15);
+        /// <summary>Buchi e salti del suono dall'SDR da quando è partito il programma (per capire le pocniture).</summary>
+        public (int Gaps, int Drops) SdrAudioStats => (_audioRing.Underruns, _audioRing.Drops);
+        private SoundOut? _soundOut;
+        private string? _soundOutWanted;
+        private volatile int _monitorId;
+        /// <summary>Canale dello skimmer che si sente dall'SDR (0: nessuno, o perso e da ritrovare sulla frequenza).</summary>
+        public int MonitorId { get => _monitorId; set => _monitorId = value; }
+        /// <summary>Il canale che si sente è uscito dallo skimmer: il suono resta sulla frequenza, la finestra cerca il canale nuovo.</summary>
+        public volatile bool MonitorLost;
+        /// <summary>Frequenza della stazione seguita sull'SDR (la finestra la aggiorna mentre lo skimmer la affina).</summary>
+        public long ListenHz { get; set; }
+        /// <summary>Tono del suono dall'SDR (il pitch CW della radio, se si sa).</summary>
+        public double SdrAudioPitch { get; set; } = 600;
+        /// <summary>Il suono dall'SDR sta suonando (nome dell'uscita) o null.</summary>
+        public string? SdrAudioDevice => _soundOut?.Name;
+
+        /// <summary>Comincia a suonare la stazione seguita; restituisce un errore da mostrare o null.</summary>
+        public string? StartSdrAudio()
+        {
+            if (!Settings.SdrAudioOn) { StopSdrAudio(); return null; }
+            // già acceso sulla stessa uscita: si cambia solo stazione (filtri e AGC da capo, niente da riaprire)
+            if (_soundOut != null && _soundOutWanted == Settings.SdrAudioDevice)
+            {
+                _audioRing.Clear();
+                _sdrAudio = new SdrAudio(Skimmer?.SampleRate ?? 96000, _audioRing);
+                return null;
+            }
+            StopSdrAudio();
+            try
+            {
+                _audioRing.Clear();
+                _sdrAudio = new SdrAudio(Skimmer?.SampleRate ?? 96000, _audioRing);
+                _soundOut = SoundOut.Open(Settings.SdrAudioDevice, _audioRing);
+                _soundOutWanted = Settings.SdrAudioDevice;
+                return null;
+            }
+            catch (Exception ex) { _sdrAudio = null; _soundOut = null; return ex.Message; }
+        }
+
+        public void StopSdrAudio()
+        {
+            _sdrAudio = null;
+            var so = _soundOut; _soundOut = null;
+            so?.Dispose();
+            _audioRing.Clear();
         }
 
         private volatile int _listenId;
@@ -699,6 +761,7 @@ namespace HfSunSdr.App
         {
             PowerEvents.Suspending -= OnSuspending;
             PowerEvents.Resumed -= OnResumed;
+            StopSdrAudio();
             // la registrazione IQ si chiude subito, con l'intestazione giusta, prima che il programma esca
             _recWanted = false;
             try { Interlocked.Exchange(ref _rec, null)?.Dispose(); } catch { }

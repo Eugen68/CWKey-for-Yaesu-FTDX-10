@@ -265,6 +265,22 @@ namespace HfSunSdr.Settings
         public bool SkimAutoDeep { get; set; } = true;
         /// <summary>Skimmer: solo i segmenti CW delle bande (IARU regione 1); fuori non si cercano segnali.</summary>
         public bool SkimCwSegments { get; set; }
+        /// <summary>Suono della stazione seguita sull'SDR (dal flusso IQ, alla scheda audio del PC).</summary>
+        public bool SdrAudioOn { get; set; } = true;
+        /// <summary>Uscita audio per quel suono (vuoto: quella di Windows).</summary>
+        public string SdrAudioDevice { get; set; } = "";
+        /// <summary>Larghezza del filtro del suono dall'SDR (Hz): 250, 500 o 1000.</summary>
+        public int SdrAudioWidth { get; set; } = 500;
+        /// <summary>Volume del suono dall'SDR (0–100).</summary>
+        public int SdrAudioVolume { get; set; } = 70;
+        /// <summary>AGC del suono dall'SDR (spento: il guadagno resta fermo).</summary>
+        public bool SdrAudioAgc { get; set; } = true;
+        /// <summary>Velocità dell'AGC del suono dall'SDR: 1 veloce, 2 media, 3 lenta.</summary>
+        public int SdrAudioAgcSpeed { get; set; } = 2;
+        /// <summary>Secondi in cui l'AGC risale, secondo <see cref="SdrAudioAgcSpeed"/>.</summary>
+        public double SdrAudioAgcSeconds => SdrAudioAgcSpeed switch { 1 => 0.25, 3 => 3.0, _ => 1.0 };
+        /// <summary>Suono dall'SDR muto (il volume resta quello scelto).</summary>
+        public bool SdrAudioMute { get; set; }
         /// <summary>Modo contest: Invio manda la macro giusta (CQ → scambio → TU e log), il progressivo sale dopo il log.</summary>
         public bool ContestMode { get; set; }
         /// <summary>Funzione 599: frecce 1 e 2 dell'ultimo e penultimo 599, spot 599 e analisi del Pile Up. Tasto «599».</summary>

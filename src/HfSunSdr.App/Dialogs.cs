@@ -933,6 +933,15 @@ namespace HfSunSdr.App
             var cwSeg = Add(Lang.T("Solo segmenti CW", "CW segments only"), new CheckBox { IsChecked = s.SkimCwSegments, Content = Lang.T("cerca segnali solo nelle parti CW delle bande (IARU regione 1)", "looks for signals only in the CW parts of the bands (IARU Region 1)") });
             ToolTip.SetTip(cwSeg, Lang.T("160 m 1810–1838, 80 m 3500–3570, 60 m 5351,5–5354, 40 m 7000–7040, 30 m 10100–10130, 20 m 14000–14070, 17 m 18068–18095, 15 m 21000–21070, 12 m 24890–24915, 10 m 28000–28070, 6 m 50000–50100 kHz. FT8, SSB e balise non occupano lo skimmer. Nei contest CW si va spesso oltre: allora spegnila",
                 "160 m 1810–1838, 80 m 3500–3570, 60 m 5351.5–5354, 40 m 7000–7040, 30 m 10100–10130, 20 m 14000–14070, 17 m 18068–18095, 15 m 21000–21070, 12 m 24890–24915, 10 m 28000–28070, 6 m 50000–50100 kHz. FT8, SSB and beacons do not load the skimmer. CW contests often go beyond: then turn it off"));
+            var sdrSound = Add(Lang.T("Suono dall'SDR", "Sound from the SDR"), new CheckBox { IsChecked = s.SdrAudioOn, Content = Lang.T("si sente la stazione seguita sull'SDR (clic destro su una riga)", "the station followed on the SDR is heard (right-click a row)") });
+            ToolTip.SetTip(sdrSound, Lang.T("Con «Segui sull'SDR» la stazione si sente anche dal PC, presa dal flusso IQ: la radio resta dov'è e continua a suonare dal suo altoparlante. Il tono è il pitch CW della radio",
+                "With «Follow on the SDR» the station is also heard from the PC, taken from the IQ stream: the radio stays where it is and keeps playing from its own speaker. The tone is the radio CW pitch"));
+            var outNames = new List<string> { Lang.T("(quella di Windows)", "(Windows default)") };
+            outNames.AddRange(SoundOut.OutputNames());
+            int outSel = Math.Max(0, outNames.IndexOf(s.SdrAudioDevice));
+            var sdrOut = Add(Lang.T("Uscita audio", "Audio output"), new ComboBox { ItemsSource = outNames, SelectedIndex = outSel, MaxWidth = 320 });
+            var sdrWidth = Add(Lang.T("Filtro (Hz)", "Filter (Hz)"), new ComboBox { ItemsSource = new[] { "250", "500", "1000" }, SelectedIndex = s.SdrAudioWidth switch { 250 => 0, 1000 => 2, _ => 1 } });
+            var sdrVol = Add(Lang.T("Volume (%)", "Volume (%)"), Num(s.SdrAudioVolume, 0, 100, 5));
             var journal = Add(Lang.T("Giornale delle stazioni", "Station journal"), new CheckBox { IsChecked = s.SkimJournal, Content = Lang.T("un file per sessione in Documenti › CWKey › Skimmer", "one file per session in Documents › CWKey › Skimmer") });
             ToolTip.SetTip(journal, Lang.T("Una riga per ogni stazione trovata, nominativo, pausa, ripresa e uscita (con l'ultimo testo), con l'ora UTC: per ritrovare dopo chi c'era e dove. Clic destro su «Skimmer ON»: apri la cartella",
                 "One line for every station found, callsign, pause, return and exit (with the last text), with UTC time: to find later who was there and where. Right-click «Skimmer ON»: open the folder"));
@@ -1075,6 +1084,10 @@ namespace HfSunSdr.App
                 s.SkimAutoDeep = autoDeep.IsChecked == true;
                 s.SkimCwSegments = cwSeg.IsChecked == true;
                 s.SkimJournal = journal.IsChecked == true;
+                s.SdrAudioOn = sdrSound.IsChecked == true;
+                s.SdrAudioDevice = sdrOut.SelectedIndex > 0 ? sdrOut.SelectedItem as string ?? "" : "";
+                s.SdrAudioWidth = sdrWidth.SelectedIndex switch { 0 => 250, 2 => 1000, _ => 500 };
+                s.SdrAudioVolume = (int)(sdrVol.Value ?? 70);
                 s.SpotsWhere = Math.Max(0, spotsWhere.SelectedIndex);
                 s.Where599 = Math.Max(0, where599.SelectedIndex);
                 s.SpotServerOn = spotOn.IsChecked == true;
