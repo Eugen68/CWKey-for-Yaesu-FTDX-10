@@ -124,9 +124,6 @@ namespace HfSunSdr.App
     /// <summary>Autori, licenza e componenti di terzi.</summary>
     public sealed class CreditsWindow : Window
     {
-        /// <summary>Sostenitori del progetto, nell'ordine voluto da Ivan (il primo in cima): file donors.txt su GitHub, copia locale o lista interna.</summary>
-        public static string[] Supporters => HfSunSdr.Update.Donors.List;
-
         public static Version AppVersion => typeof(CreditsWindow).Assembly.GetName().Version ?? new Version(0, 0, 0);
 
         /// <summary>Apre un indirizzo nel browser del sistema.</summary>
@@ -343,18 +340,12 @@ namespace HfSunSdr.App
                 Close(true);
             };
             p.Children.Add(ok);
-            p.Children.Add(new TextBlock { Text = Lang.T("Grazie ai sostenitori di", "Thanks to the donors of", "Gracias a los donantes de", "Merci aux donateurs de", "Спасибо спонсорам", "Danke an die Unterstützer von") + " " + HfSunSdr.Brand.Name + ":", FontSize = 13, FontWeight = FontWeight.Bold, Margin = new Thickness(0, 6, 0, 0) });
-            p.Children.Add(new TextBlock { Text = string.Join(" · ", CreditsWindow.Supporters), FontSize = 13, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(255, 196, 57)) });
             p.Children.Add(new TextBlock { Text = Lang.T("Tutto si può cambiare dopo con il tasto ⚙.", "You can change everything later with the ⚙ button.", "Puedes cambiarlo todo más tarde con el botón ⚙.", "Vous pourrez tout changer plus tard avec le bouton ⚙.", "Всё можно изменить позже кнопкой ⚙.", "Alles lässt sich später mit der Taste ⚙ ändern."), Foreground = Brushes.Gray, FontSize = 13 });
             Content = p;
             Opened += (_, _) => call.Focus();
         }
     }
 
-    /// <summary>
-    /// Dopo 5 accensioni del modo contest o un mese di utilizzo: CWKey è gratuito, e chi lo trova utile può sostenerne lo sviluppo con PayPal
-    /// (25 € in evidenza, gli altri importi facoltativi). Non blocca nulla: «Continua» chiude e il contest resta acceso; «Non mostrare più» la spegne per sempre.
-    /// </summary>
     /// <summary>Hunt DX: il nominativo del DX da cercare (vuoto = nessuno).</summary>
     public sealed class HuntWindow : Window
     {
@@ -382,74 +373,6 @@ namespace HfSunSdr.App
             p.Children.Add(row);
             Content = p;
             Opened += (_, _) => { box.Focus(); box.SelectAll(); };
-        }
-    }
-
-    public sealed class SupportWindow : Window
-    {
-        /// <summary>Spuntato «Non mostrare più».</summary>
-        public bool DontShowAgain { get; private set; }
-        internal const string PayPal = "https://paypal.me/IZ0JNY";
-
-        /// <summary>Intestazione grande: nome del programma, chi l'ha sviluppato e il sito (uguale nel contributo e nei credits).</summary>
-        internal static StackPanel Header(Visual owner, string? version = null)
-        {
-            var h = new StackPanel { Spacing = 2 };
-            h.Children.Add(new TextBlock { Text = HfSunSdr.Brand.Name + (version != null ? " " + version : ""), FontSize = 26, FontWeight = FontWeight.Bold });
-            h.Children.Add(new TextBlock { Text = Lang.T("sviluppato da IZ0JNY", "developed by IZ0JNY", "desarrollado por IZ0JNY", "développé par IZ0JNY", "разработчик IZ0JNY", "entwickelt von IZ0JNY"), FontSize = 17, FontWeight = FontWeight.SemiBold });
-            var site = new Button { Content = "www.iz0jny.it/cwkey", Padding = new Thickness(0), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Brushes.LightSkyBlue, FontSize = 14, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
-            site.Click += (_, _) => CreditsWindow.Open(owner, "https://www.iz0jny.it/cwkey/");
-            h.Children.Add(site);
-            return h;
-        }
-
-        /// <summary>Testo e tasto PayPal del contributo (uguale nel contributo e nei credits).</summary>
-        internal static StackPanel Panel(Visual owner)
-        {
-            var p = new StackPanel { Spacing = 8 };
-            p.Children.Add(new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap, FontSize = 13,
-                Text = Lang.T($"{HfSunSdr.Brand.Name} è gratuito e nasce dalla passione per il CW. Se ti piace e lo usi regolarmente, considera di mandare un piccolo contributo a chi lo ha sviluppato: anche un piccolo gesto aiuta a farlo crescere.",
-                    $"{HfSunSdr.Brand.Name} is free and was born from a passion for CW. If you like it and use it regularly, please consider sending a small contribution to its developer: even a small gesture helps it grow.", $"{HfSunSdr.Brand.Name} es gratuito y nace de la pasión por el CW. Si te gusta y lo usas con regularidad, considera enviar una pequeña contribución a quien lo ha desarrollado: incluso un pequeño gesto ayuda a que crezca.", $"{HfSunSdr.Brand.Name} est gratuit et né de la passion pour la CW. S'il vous plaît et que vous l'utilisez régulièrement, pensez à envoyer une petite contribution à son développeur : même un petit geste l'aide à grandir.", $"{HfSunSdr.Brand.Name} бесплатен и создан из любви к телеграфу. Если он вам нравится и вы пользуетесь им регулярно, подумайте о небольшом пожертвовании разработчику: даже маленький жест помогает ему расти.", $"{HfSunSdr.Brand.Name} ist kostenlos und aus Leidenschaft für CW entstanden. Wenn es dir gefällt und du es regelmäßig benutzt, denk über einen kleinen Beitrag an den Entwickler nach: auch eine kleine Geste hilft, es weiterzuentwickeln."),
-            });
-            var main = new Button
-            {
-                Content = Lang.T("Contributo con PayPal (a piacere)", "Contribute with PayPal (as you wish)", "Contribuir con PayPal (lo que quieras)", "Contribuer avec PayPal (à votre gré)", "Поддержать через PayPal (сколько хотите)", "Mit PayPal unterstützen (nach Belieben)"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(10, 7), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = Brushes.Black, Background = new SolidColorBrush(Color.FromRgb(255, 196, 57)),
-            };
-            main.Click += (_, _) => CreditsWindow.Open(owner, PayPal);
-            p.Children.Add(main);
-            p.Children.Add(new TextBlock { Text = Lang.T("Contatto: ivan@iz0jny.it", "Contact: ivan@iz0jny.it", "Contacto: ivan@iz0jny.it", "Contact : ivan@iz0jny.it", "Контакт: ivan@iz0jny.it", "Kontakt: ivan@iz0jny.it"), Foreground = Brushes.LightGray, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center });
-            p.Children.Add(new TextBlock { Text = Lang.T("Grazie e buoni DX! 73 de IZ0JNY", "Thank you and good DX! 73 de IZ0JNY", "¡Gracias y buenos DX! 73 de IZ0JNY", "Merci et bons DX ! 73 de IZ0JNY", "Спасибо и хороших DX! 73 de IZ0JNY", "Danke und gute DX! 73 de IZ0JNY"), Foreground = Brushes.Gray, FontSize = 12 });
-            return p;
-        }
-
-        public SupportWindow()
-        {
-            Title = Lang.T($"Contributo volontario per {HfSunSdr.Brand.Name}", $"Voluntary contribution to {HfSunSdr.Brand.Name}", $"Contribución voluntaria a {HfSunSdr.Brand.Name}", $"Contribution volontaire à {HfSunSdr.Brand.Name}", $"Добровольная поддержка {HfSunSdr.Brand.Name}", $"Freiwilliger Beitrag zu {HfSunSdr.Brand.Name}");
-            Width = 440; SizeToContent = SizeToContent.Height;
-            CanResize = false;
-            FontSize = 13;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            WindowPlaces.Remember(this, "support");   // posizione e dimensioni di prima
-            var p = new StackPanel { Margin = new Thickness(18), Spacing = 10 };
-            p.Children.Add(Header(this));
-            p.Children.Add(Panel(this));
-            var donors = new StackPanel { Spacing = 2 };
-            donors.Children.Add(new TextBlock { Text = Lang.T("Sostenitori", "Donors", "Donantes", "Donateurs", "Спонсоры", "Unterstützer"), FontSize = 13, FontWeight = FontWeight.Bold });
-            donors.Children.Add(new TextBlock { Text = string.Join("\n", CreditsWindow.Supporters), FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-            p.Children.Add(donors);
-            var never = new CheckBox { Content = Lang.T("Non mostrare più", "Don't show again", "No volver a mostrar", "Ne plus afficher", "Больше не показывать", "Nicht mehr anzeigen"), FontSize = 12 };
-            never.IsCheckedChanged += (_, _) => DontShowAgain = never.IsChecked == true;
-            var cont = new Button { Content = Lang.T("Continua", "Continue", "Continuar", "Continuer", "Продолжить", "Weiter"), IsDefault = true, IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(14, 4) };
-            cont.Click += (_, _) => Close();
-            var bottom = new DockPanel();
-            DockPanel.SetDock(cont, Dock.Right);
-            bottom.Children.Add(cont);
-            bottom.Children.Add(never);
-            p.Children.Add(bottom);
-            Content = p;
         }
     }
 

@@ -285,7 +285,6 @@ namespace HfSunSdr.App
                 var sw = new SettingsWindow(_s) { LivePreview = ApplyLook, Topmost = Topmost };
                 bool ok = await sw.ShowDialog<bool>(this);
                 if (sw.ShowAfter == "firstrun") { await ShowFirstRunAsync(); return; }
-                if (sw.ShowAfter == "support") { await ShowSupportAsync(); return; }
                 if (ok)
                 {
                     ApplySettings();
@@ -835,7 +834,6 @@ namespace HfSunSdr.App
             {
 #if PROVA
                 await ShowFirstRunAsync();
-                await ShowSupportAsync();
 #else
                 if (!(_s.FirstRunDone && _s.MyCall.Length > 0)) await ShowFirstRunAsync();
 #endif
@@ -864,7 +862,6 @@ namespace HfSunSdr.App
             ReloadWorked();
             UpdateContestLook();
             // aggiornamenti: all'avvio e poi ogni 2 ore finché SunKey è aperto
-            _ = HfSunSdr.Update.Donors.RefreshAsync();   // sostenitori da donors.txt su GitHub (senza ricompilare)
             DispatcherTimer.RunOnce(() => { if (_s.CheckUpdates) CheckForUpdate(); }, TimeSpan.FromSeconds(4));
             new DispatcherTimer(TimeSpan.FromHours(2), DispatcherPriority.Background, (_, _) => { if (_s.CheckUpdates) CheckForUpdate(); }).Start();
             if (_s.SkimmerOn) ShowTab(1);
@@ -2474,14 +2471,6 @@ namespace HfSunSdr.App
             _macroPanel.Reload();
             if (oldRadio != (_s.Radio, _s.TciHost, _s.TciPort, _s.FlexHost, _s.IcomPort)) { _engine.Connect(); UpdateLink(); }
             _engine.StartCat();
-        }
-
-        private async System.Threading.Tasks.Task ShowSupportAsync()
-        {
-            var w = new SupportWindow { Topmost = Topmost };
-            w.Opened += (_, _) => w.Activate();
-            await w.ShowDialog(this);
-            if (w.DontShowAgain) { _s.SupportHidden = true; _s.Save(); }
         }
 
         /// <summary>La stazione chiama CQ (o TEST, nei contest) negli ultimi caratteri decodificati.</summary>
