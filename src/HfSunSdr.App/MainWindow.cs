@@ -531,6 +531,30 @@ namespace HfSunSdr.App
             _skimOn.Click += (_, _) => SetSkimmerOn(_skimOn.IsChecked == true);
             DockPanel.SetDock(_skimOn, Dock.Right);
             skBar.Children.Add(_skimOn);
+            // ● REC: l'IQ che entra nello skimmer in un WAV (Documenti › CWKey › IQ), da riprodurre poi come sorgente
+            _iqRec = new ToggleButton { Content = "● REC", FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
+            ToolTip.SetTip(_iqRec, _recTip = Lang.T("Registra l'IQ dello skimmer in un WAV stereo 16 bit (Documenti › CWKey › IQ; 96 kHz ≈ 23 MB al minuto), con centro e ora nell'intestazione come HDSDR e SDRuno. Si riproduce scegliendo in ⚙ › Radio «Registrazione IQ (file WAV)». Clic destro: apri la cartella",
+                "Records the skimmer IQ to a 16-bit stereo WAV (Documents › CWKey › IQ; 96 kHz ≈ 23 MB per minute), with centre and time in the header as HDSDR and SDRuno do. Play it back by choosing «IQ recording (WAV file)» in ⚙ › Radio. Right-click: open the folder"));
+            _iqRec.Click += (_, _) =>
+            {
+                // riproducendo un file IQ il tasto è pausa / riprendi
+                if (_engine.WavPlayback is { } wav) { wav.Paused = !wav.Paused; UpdateRecButton(); return; }
+                if (_iqRec.IsChecked == true)
+                {
+                    if (_engine.StartIqRecording() is { } err) { _iqRec.IsChecked = false; Log(Lang.T("REC IQ non avviato: ", "IQ REC not started: ") + err); }
+                }
+                else _engine.StopIqRecording();
+                UpdateRecButton();
+            };
+            var openIq = new MenuItem { Header = Lang.T("Apri la cartella delle registrazioni IQ", "Open the IQ recordings folder") };
+            openIq.Click += (_, _) =>
+            {
+                try { System.IO.Directory.CreateDirectory(Engine.IqFolder); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Engine.IqFolder) { UseShellExecute = true }); }
+                catch (Exception ex) { Log(ex.Message); }
+            };
+            _iqRec.ContextMenu = new ContextMenu { ItemsSource = new[] { openIq } };
+            DockPanel.SetDock(_iqRec, Dock.Right);
+            skBar.Children.Add(_iqRec);
             _onlyNew = new ToggleButton { Content = "New only", IsChecked = s.SkimOnlyNew, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_onlyNew, Lang.T("Mostra solo i nominativi mai collegati e quelli collegati su un'altra banda (niente doppi), secondo il tuo log", "Shows only callsigns never worked and those worked on another band (no dupes), from your log", "Muestra solo los indicativos nunca trabajados y los trabajados en otra banda (sin duplicados), según tu log", "N'affiche que les indicatifs jamais contactés et ceux contactés sur une autre bande (sans doublons), d'après votre log", "Показывает только ещё не сработанные позывные и сработанные на другом диапазоне (без повторов), по вашему журналу", "Zeigt nur nie gearbeitete Rufzeichen und auf anderem Band gearbeitete (keine Dupes), laut deinem Log"));
             _onlyNew.Click += (_, _) => { _s.SkimOnlyNew = _onlyNew.IsChecked == true; _dirty = true; UpdateSkimmer(); };
@@ -785,6 +809,33 @@ namespace HfSunSdr.App
 
         private readonly TextBlock _skimInfo;
         private ToggleButton? _skimOn;
+        private ToggleButton? _iqRec;
+        private string _recTip = "";
+        private bool _recTipWav;
+
+        /// <summary>Il tasto ● REC: durata e dimensione mentre registra (e spento se la registrazione si è fermata da sola).</summary>
+        private void UpdateRecButton()
+        {
+            if (_iqRec == null) return;
+            if (_engine.WavPlayback is { } wav)
+            {
+                if (_engine.IqRecording) _engine.StopIqRecording();
+                static string T(double s) => $"{(int)s / 60}:{(int)s % 60:00}";
+                if (_iqRec.IsChecked != wav.Paused) _iqRec.IsChecked = wav.Paused;
+                _iqRec.Content = (wav.Paused ? "▶ " : "⏸ ") + $"{T(wav.PositionSeconds)} / {T(wav.DurationSeconds)}";
+                _iqRec.ClearValue(TemplatedControl.ForegroundProperty);
+                ToolTip.SetTip(_iqRec, Lang.T($"Riproduzione di {wav.Name}: clic per mettere in pausa o riprendere", $"Playing {wav.Name}: click to pause or resume"));
+                _recTipWav = true;
+                return;
+            }
+            if (_recTipWav) { _recTipWav = false; ToolTip.SetTip(_iqRec, _recTip); }
+            bool on = _engine.IqRecording;
+            if (_iqRec.IsChecked != on) _iqRec.IsChecked = on;
+            var r = _engine.IqRecorder;
+            _iqRec.Content = !on ? "● REC" : r == null ? "■ REC…" : $"■ {(int)r.Seconds / 60}:{(int)r.Seconds % 60:00} · {r.Bytes / 1_000_000} MB";
+            if (on) _iqRec.Foreground = Brushes.OrangeRed;
+            else _iqRec.ClearValue(TemplatedControl.ForegroundProperty);   // null = testo invisibile: si torna al colore del tema
+        }
         private readonly Button _opacity;
         private double _opacityValue;
 
@@ -1854,6 +1905,7 @@ namespace HfSunSdr.App
             if (_engine.Tci is { } tci) { _strip.VfoA = tci.FreqA; _strip.VfoB = tci.FreqB; _strip.Split = tci.Split; _strip.RxOnB = tci is HfSunSdr.Yaesu.YaesuClient yv && yv.VfoBActive; }
             _strip.InvalidateVisual();
             _stripMark?.InvalidateVisual();
+            UpdateRecButton();
             int logs = _engine.SpotServer?.ClientCount ?? 0;
             int deepN = sk.DeepChannelCount;
             _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (sk.PausedCount is int pz && pz > 0 ? Lang.T($" · {pz} in pausa", $" · {pz} paused", $" · {pz} en pausa", $" · {pz} en pause", $" · на паузе: {pz}", $" · {pz} pausiert") : "") + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");

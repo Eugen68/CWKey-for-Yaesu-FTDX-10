@@ -78,6 +78,8 @@ namespace HfSunSdr.Dsp
     public sealed class Skimmer
     {
         public const double TickMs = 5;
+        /// <summary>Banda IQ minima per lo skimmer (Hz di campionamento).</summary>
+        public const int MinSampleRate = 24000;
         public int SampleRate { get; }
         public int FftSize { get; }
         public int Hop { get; }

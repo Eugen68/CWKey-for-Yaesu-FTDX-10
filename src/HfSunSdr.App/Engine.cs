@@ -4,6 +4,7 @@
 
 using System;
 using System.Linq;
+using System.Threading;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using HfSunSdr.Dsp;
@@ -348,6 +349,22 @@ namespace HfSunSdr.App
                         return rsp;
                     }, 0, 0);
                 }
+                else if (Settings.IqFromWav)
+                {
+                    string wav = Settings.YaesuIqWav;
+                    long fallback = Settings.YaesuSdrCenterHz;
+                    yc.UseSdr(_ =>
+                    {
+                        if (!System.IO.File.Exists(wav)) throw new System.IO.FileNotFoundException(Lang.T($"registrazione IQ non trovata: {wav}", $"IQ recording not found: {wav}"));
+                        long c = HfSunSdr.Sdr.WavIqReader.CenterOf(wav) ?? fallback;
+                        if (c <= 0) throw new InvalidOperationException(Lang.T("la registrazione IQ non dice il centro: scrivilo in ⚙ › Radio", "the IQ recording has no centre: enter it in ⚙ › Radio"));
+                        var src = new HfSunSdr.Sdr.WavIqSource(wav, c) { Loop = true };
+                        if (src.SampleRate < Skimmer.MinSampleRate) throw new InvalidOperationException(Lang.T($"la registrazione IQ è a {src.SampleRate} Hz: per lo skimmer serve almeno {Skimmer.MinSampleRate / 1000} kHz", $"the IQ recording is at {src.SampleRate} Hz: the skimmer needs at least {Skimmer.MinSampleRate / 1000} kHz"));
+                        src.Log += l => { LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}"); LogToFile(l); };
+                        _wav = src;
+                        return src;
+                    }, 0, 0);
+                }
                 else if (!string.IsNullOrWhiteSpace(iqName)) yc.UseSdr(rate => SoundCard.OpenIq(iqName, rate), Settings.YaesuSdrCenterHz, Settings.YaesuSdrCalHz);
                 if (SkimmerOn) _ = yc.StartIqAsync(Settings.IqRate);
             }
@@ -360,6 +377,13 @@ namespace HfSunSdr.App
             t.CwQueueEmpty += () => TxQueueEmpty = true;
             Tci = t;
             t.Start();
+        }
+
+        private volatile HfSunSdr.Sdr.WavIqSource? _wav;
+        /// <summary>La registrazione IQ che si sta riproducendo al posto dell'SDR (null se nessuna).</summary>
+        public HfSunSdr.Sdr.WavIqSource? WavPlayback
+        {
+            get { var w = _wav; return w != null && Tci is HfSunSdr.Yaesu.YaesuClient yc && yc.IqName == w.Name ? w : null; }
         }
 
         private volatile HfSunSdr.Sdr.RspIqSource? _rsp;
@@ -420,8 +444,80 @@ namespace HfSunSdr.App
             }
         }
 
+        // ================================================================ registrazione dell'IQ (● REC dello skimmer)
+
+        private volatile bool _recWanted;
+        private HfSunSdr.Sdr.IqRecorder? _rec;
+        private long _recCheckTicks;
+        /// <summary>Cartella delle registrazioni IQ: Documenti › CWKey › IQ.</summary>
+        public static string IqFolder => System.IO.Path.Combine(LogFolder, "IQ");
+        /// <summary>Spazio libero minimo per cominciare (1 GB) e sotto il quale ci si ferma (0,5 GB).</summary>
+        private const long RecStartBytes = 1L << 30, RecStopBytes = 1L << 29;
+        /// <summary>Si sta registrando (o si aspetta il primo IQ per cominciare).</summary>
+        public bool IqRecording => _recWanted;
+        /// <summary>La registrazione in corso (file, durata, dimensione), se il primo IQ è arrivato.</summary>
+        public HfSunSdr.Sdr.IqRecorder? IqRecorder => Volatile.Read(ref _rec);
+
+        private static long FreeBytes(string dir)
+        {
+            try { return new System.IO.DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(dir))!).AvailableFreeSpace; }
+            catch { return long.MaxValue; }
+        }
+
+        /// <summary>Comincia a registrare l'IQ che entra nello skimmer; null se va bene, altrimenti il motivo.</summary>
+        public string? StartIqRecording()
+        {
+            try { System.IO.Directory.CreateDirectory(IqFolder); }
+            catch (Exception ex) { return ex.Message; }
+            long free = FreeBytes(IqFolder);
+            if (free < RecStartBytes) return Lang.T($"meno di 1 GB libero sul disco ({free / 1e9:0.0} GB)", $"less than 1 GB free on the disk ({free / 1e9:0.0} GB)");
+            _recWanted = true;
+            return null;
+        }
+
+        /// <summary>Ferma la registrazione e chiude il file (in sottofondo).</summary>
+        public void StopIqRecording(string? why = null)
+        {
+            _recWanted = false;
+            var r = Interlocked.Exchange(ref _rec, null);
+            if (r == null) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { r.Dispose(); } catch { }
+                string m = Lang.T($"IQ registrato: {r.Path} ({r.Seconds:0} s, {r.Bytes / 1e6:0} MB)", $"IQ recorded: {r.Path} ({r.Seconds:0} s, {r.Bytes / 1e6:0} MB)")
+                    + (r.Dropped > 0 ? Lang.T($", {r.Dropped} blocchi persi (disco lento)", $", {r.Dropped} blocks lost (slow disk)") : "")
+                    + (why != null ? $" · {why}" : "");
+                LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {m}"); LogToFile(m);
+            });
+        }
+
+        /// <summary>Scrive il blocco nella registrazione; un file nuovo quando cambia il centro (thread dell'IQ).</summary>
+        private void RecordIq(float[] iq, int pairs, int rate, long center)
+        {
+            var r = Volatile.Read(ref _rec);
+            if (r != null && r.Error is { } err) { StopIqRecording(err.Message); return; }
+            if (r == null || r.CenterHz != center || r.SampleRate != rate)
+            {
+                HfSunSdr.Sdr.IqRecorder n;
+                try { n = new HfSunSdr.Sdr.IqRecorder(System.IO.Path.Combine(IqFolder, HfSunSdr.Sdr.IqRecorder.FileName(DateTime.UtcNow, center, rate)), rate, center); }
+                catch (Exception ex) { StopIqRecording(ex.Message); return; }
+                if (Interlocked.CompareExchange(ref _rec, n, r) != r) { n.Dispose(); return; }
+                string m = Lang.T($"Registro l'IQ in {n.Path}", $"Recording IQ to {n.Path}");
+                LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {m}"); LogToFile(m);
+                if (r != null) System.Threading.Tasks.Task.Run(() => { try { r.Dispose(); } catch { } });
+                r = n;
+            }
+            r.Write(iq, pairs);
+            if (Environment.TickCount64 - _recCheckTicks > 5000)
+            {
+                _recCheckTicks = Environment.TickCount64;
+                if (FreeBytes(IqFolder) < RecStopBytes) StopIqRecording(Lang.T("meno di 0,5 GB libero sul disco", "less than 0.5 GB free on the disk"));
+            }
+        }
+
         private void OnIq(float[] iq, int pairs, int rate, long center)
         {
+            if (_recWanted && WavPlayback == null) RecordIq(iq, pairs, rate, center);   // una riproduzione non si registra di nuovo
             if (!SkimmerOn) return;
             var sk = Skimmer;
             if (sk == null || sk.SampleRate != rate)
@@ -523,6 +619,9 @@ namespace HfSunSdr.App
         {
             PowerEvents.Suspending -= OnSuspending;
             PowerEvents.Resumed -= OnResumed;
+            // la registrazione IQ si chiude subito, con l'intestazione giusta, prima che il programma esca
+            _recWanted = false;
+            try { Interlocked.Exchange(ref _rec, null)?.Dispose(); } catch { }
             Tci?.Dispose(); SpotServer?.Dispose(); Cluster?.Dispose();
             Cat?.Dispose();
         }

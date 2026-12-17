@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using HfSunSdr.Dsp;
@@ -55,6 +56,7 @@ namespace HfSunSdr.Cli
                     case "simulate": return Simulate(opt);
                     case "bench": return Bench();
                     case "bench-skimmer": return BenchSkimmer(opt);
+                    case "skim-wav": return SkimWav(args[1], opt);
                     case "deepcw": return DeepDecode(args[1], opt);
                     case "bench-core": return BenchCore.Run(opt);
                     case "bench-clean": return BenchCore.Clean(opt);
@@ -172,6 +174,35 @@ namespace HfSunSdr.Cli
                         }
                         Console.WriteLine($"{wpm,3}   {(snr >= 99 ? "∞" : snr.ToString(CultureInfo.InvariantCulture)),5}   {jit,5:0.00}   {err / 3 * 100,5:0.0} %");
                     }
+            return 0;
+        }
+
+        /// <summary>
+        /// Una registrazione IQ (● REC dello skimmer, HDSDR, SDRuno) passata allo skimmer più in fretta che si può, come in diretta:
+        /// alla fine le stazioni con nominativo, velocità e testo. sunkey-cli skim-wav file.wav [--center 14025000] [--deep 48] [--scp data/SCP.DB]
+        /// </summary>
+        private static int SkimWav(string path, Dictionary<string, string> o)
+        {
+            long center = (long)D(o, "center", HfSunSdr.Sdr.WavIqReader.CenterOf(path) ?? 0);
+            using var r = HfSunSdr.Sdr.WavIqReader.Open(path);
+            if (r.SampleRate < Skimmer.MinSampleRate) { Console.WriteLine($"IQ a {r.SampleRate} Hz: troppo stretto per lo skimmer (almeno {Skimmer.MinSampleRate / 1000} kHz)"); return 1; }
+            var model = D(o, "deep", 48) > 0 ? DeepCwModel.TryLoad() : null;
+            var sk = new Skimmer(r.SampleRate) { CenterHz = center, DeepModel = model, MaxDeepChannels = (int)D(o, "deep", 48) };
+            string scp = o.TryGetValue("scp", out var sp) ? sp : "data/SCP.DB";
+            var db = File.Exists(scp) ? CallDatabase.Load(scp) : null;
+            Console.WriteLine($"{Path.GetFileName(path)}: {r.Pairs / (double)r.SampleRate:0} s a {r.SampleRate / 1000} kHz, centro {center / 1000.0:0.000} kHz, DeepCW {(model != null ? sk.MaxDeepChannels : 0)}");
+            var buf = new float[2 * 960];
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int n;
+            while ((n = r.Read(buf, 960)) > 0) sk.Process(buf, n);
+            Console.WriteLine($"Calcolo: {sw.Elapsed.TotalSeconds:0.0} s per {r.Pairs / (double)r.SampleRate:0} s di IQ");
+            foreach (var c in sk.Channels.Where(c => c.CharCount >= 3))
+            {
+                string text = c.Text.Trim();
+                string call = (c.DeepStream is { } d ? CallReader.Read(d, db)?.Call : null) ?? Callsign.Find(text, db) ?? "";
+                if (text.Length > 70) text = text[^70..];
+                Console.WriteLine($"{c.FrequencyHz / 1000.0,10:0.00} {call,-10} {c.Wpm,3:0} WPM {(c.Paused ? "pausa" : "     ")} {text}");
+            }
             return 0;
         }
 

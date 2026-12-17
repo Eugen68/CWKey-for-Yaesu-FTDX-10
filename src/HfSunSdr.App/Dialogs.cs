@@ -704,8 +704,36 @@ namespace HfSunSdr.App
             var iqNames = SoundCard.InputNames();
             iqNames.Insert(0, Lang.T("Nessuno (niente skimmer)", "None (no skimmer)"));
             iqNames.Insert(1, Lang.T("SDRplay RSP diretto (SDRplay API)", "SDRplay RSP direct (SDRplay API)"));
-            if (!string.IsNullOrWhiteSpace(s.YaesuIqDevice) && !iqNames.Contains(s.YaesuIqDevice)) iqNames.Add(s.YaesuIqDevice);
-            var yIq = Add(Lang.T("IQ dell'SDR (tap RF)", "SDR IQ (RF tap)"), new ComboBox { ItemsSource = iqNames, SelectedIndex = string.IsNullOrWhiteSpace(s.YaesuIqDevice) ? 0 : s.IqFromSdrPlay ? 1 : iqNames.IndexOf(s.YaesuIqDevice) });
+            iqNames.Insert(2, Lang.T("Registrazione IQ (file WAV)", "IQ recording (WAV file)"));
+            if (!string.IsNullOrWhiteSpace(s.YaesuIqDevice) && !s.IqFromWav && !iqNames.Contains(s.YaesuIqDevice)) iqNames.Add(s.YaesuIqDevice);
+            var yIq = Add(Lang.T("IQ dell'SDR (tap RF)", "SDR IQ (RF tap)"), new ComboBox { ItemsSource = iqNames, SelectedIndex = string.IsNullOrWhiteSpace(s.YaesuIqDevice) ? 0 : s.IqFromSdrPlay ? 1 : s.IqFromWav ? 2 : iqNames.IndexOf(s.YaesuIqDevice) });
+            var yWavPath = new TextBox { Text = s.YaesuIqWav, MinWidth = 260 };
+            var yWavPick = new Button { Content = "…", Padding = new Thickness(8, 2), Margin = new Thickness(4, 0, 0, 0) };
+            var yWav = Add(Lang.T("File IQ (WAV)", "IQ file (WAV)"), new DockPanel());
+            DockPanel.SetDock(yWavPick, Dock.Right);
+            yWav.Children.Add(yWavPick); yWav.Children.Add(yWavPath);
+            ToolTip.SetTip(yWav, Lang.T("Una registrazione IQ stereo (● REC dello skimmer, HDSDR, SDRuno, SDR Console): lo skimmer la legge al posto dell'SDR, in tempo reale, e riparte da capo quando finisce. Il centro si prende dal file; se manca, quello scritto qui sotto. Serve la radio collegata",
+                "A stereo IQ recording (the skimmer's ● REC, HDSDR, SDRuno, SDR Console): the skimmer reads it instead of the SDR, in real time, and starts again when it ends. The centre comes from the file; if missing, the one below. The radio must be connected"));
+            yWavPick.Click += async (_, _) =>
+            {
+                // si apre nella cartella del file scelto, altrimenti dove salva ● REC (Documenti › CWKey › IQ)
+                string cur = (yWavPath.Text ?? "").Trim().Trim('"');
+                string? dir = null;
+                try { dir = cur.Length > 0 ? System.IO.Path.GetDirectoryName(cur) : null; } catch { }
+                if (dir == null || !System.IO.Directory.Exists(dir))
+                {
+                    dir = Engine.IqFolder;
+                    try { System.IO.Directory.CreateDirectory(dir); } catch { }
+                }
+                var start = await StorageProvider.TryGetFolderFromPathAsync(new Uri(System.IO.Path.GetFullPath(dir)));
+                var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+                {
+                    Title = Lang.T("Registrazione IQ", "IQ recording"),
+                    SuggestedStartLocation = start,
+                    FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("WAV") { Patterns = new[] { "*.wav" } } },
+                });
+                if (files.Count > 0 && Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(files[0]) is { } p) yWavPath.Text = p;
+            };
             ToolTip.SetTip(yIq, Lang.T("Per lo skimmer: la scheda (di solito un cavo audio virtuale, VAC o VB-Cable) dove il programma dell'SDR sul tap RF manda l'IQ stereo, come per CW Skimmer. Sinistro = I, destro = Q; se le frequenze escono a specchio accendi «Spettro rovesciato» nelle impostazioni dello skimmer. La larghezza (48/96/192 kHz) è quella dello skimmer",
                 "For the skimmer: the sound card (usually a virtual audio cable, VAC or VB-Cable) where the program of the SDR on the RF tap sends stereo IQ, as for CW Skimmer. Left = I, right = Q; if frequencies come out mirrored turn on \"Inverted spectrum\" in the skimmer settings. The width (48/96/192 kHz) is the skimmer one"));
             var yCenter = Add(Lang.T("Centro dell'SDR (kHz)", "SDR centre (kHz)"), Num(s.YaesuSdrCenterHz / 1000.0, 0, 60000, 1, "0.000"));
@@ -749,6 +777,7 @@ namespace HfSunSdr.App
                 SetRowVisible(yCenter, yaesu && yIq.SelectedIndex > 1);
                 SetRowVisible(yCal, yaesu && yIq.SelectedIndex > 1);
                 foreach (var c in rspRows) SetRowVisible(c, yaesu && yIq.SelectedIndex == 1);
+                SetRowVisible(yWav, yaesu && yIq.SelectedIndex == 2);
             }
             yIq.SelectionChanged += (_, _) => ShowRadio();
             yVia.SelectionChanged += (_, _) => ShowRadio();
@@ -1038,7 +1067,8 @@ namespace HfSunSdr.App
                 s.YaesuPtt = Math.Max(0, yPtt.SelectedIndex);
                 s.YaesuKeyerMemory = Math.Max(0, yMem.SelectedIndex) + 1;
                 s.YaesuAudio = yAudio.SelectedIndex > 0 ? yAudio.SelectedItem as string ?? "" : "";
-                s.YaesuIqDevice = yIq.SelectedIndex switch { 0 => "", 1 => HfSunSdr.Settings.AppSettings.SdrPlayDevice, _ => yIq.SelectedItem as string ?? "" };
+                s.YaesuIqDevice = yIq.SelectedIndex switch { 0 => "", 1 => HfSunSdr.Settings.AppSettings.SdrPlayDevice, 2 => HfSunSdr.Settings.AppSettings.WavIqDevice, _ => yIq.SelectedItem as string ?? "" };
+                s.YaesuIqWav = (yWavPath.Text ?? "").Trim().Trim('"');
                 s.RspLna = (int)(rspLna.Value ?? 3);
                 s.RspGainReduction = (int)(rspGr.Value ?? 40);
                 s.RspAgc = rspAgc.IsChecked == true;

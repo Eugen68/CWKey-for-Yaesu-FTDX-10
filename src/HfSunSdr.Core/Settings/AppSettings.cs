@@ -75,6 +75,11 @@ namespace HfSunSdr.Settings
         /// <summary>Valore di <see cref="YaesuIqDevice"/> per un ricevitore SDRplay aperto direttamente con la SDRplay API.</summary>
         public const string SdrPlayDevice = "SDRplay";
         public bool IqFromSdrPlay => string.Equals(YaesuIqDevice, SdrPlayDevice, StringComparison.OrdinalIgnoreCase);
+        /// <summary>Valore di <see cref="YaesuIqDevice"/> per l'IQ letto da una registrazione WAV (<see cref="YaesuIqWav"/>).</summary>
+        public const string WavIqDevice = "IQ WAV";
+        public bool IqFromWav => string.Equals(YaesuIqDevice, WavIqDevice, StringComparison.OrdinalIgnoreCase);
+        /// <summary>Yaesu: registrazione IQ (WAV stereo) da riprodurre al posto dell'SDR, per provare lo skimmer.</summary>
+        public string YaesuIqWav { get; set; } = "";
         /// <summary>SDRplay: stato LNA (0 = guadagno massimo).</summary>
         public int RspLna { get; set; } = 3;
         /// <summary>SDRplay: riduzione di guadagno IF in dB (20…59).</summary>
