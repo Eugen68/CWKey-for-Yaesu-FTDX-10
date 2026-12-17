@@ -571,8 +571,32 @@ namespace HfSunSdr.App
                 au.PitchHz = SdrAudioPitch;
                 au.Process(iq, pairs);
             }
-            if (!SkimmerOn) return;
-            EnqueueSkimmer(iq, pairs, rate, center);
+            if (!SkimmerOn) { _skFill = 0; return; }
+            // l'RSP dà blocchi di poche decine di campioni; ogni blocco passa per tutti i canali DeepCW (in parallelo),
+            // quindi si raccolgono in pezzi di ~20 ms, come fa lo skimmer RTTY (RttyDecoder): il costo fisso cala di 30 volte
+            int chunk = Math.Max(64, rate / 50);
+            if (_skFill > 0 && (center != _skFillCenter || rate != _skFillRate)) FlushSkimmer();
+            if (_skPending.Length != 2 * chunk) { _skPending = new float[2 * chunk]; _skFill = 0; }
+            _skFillCenter = center; _skFillRate = rate;
+            int at = 0;
+            while (at < pairs)
+            {
+                int n = Math.Min(pairs - at, chunk - _skFill);
+                Array.Copy(iq, 2 * at, _skPending, 2 * _skFill, 2 * n);
+                _skFill += n; at += n;
+                if (_skFill == chunk) FlushSkimmer();
+            }
+        }
+
+        private float[] _skPending = Array.Empty<float>();
+        private int _skFill, _skFillRate;
+        private long _skFillCenter;
+
+        private void FlushSkimmer()
+        {
+            int n = _skFill;
+            _skFill = 0;
+            if (n > 0) EnqueueSkimmer(_skPending, n, _skFillRate, _skFillCenter);
         }
 
         // lo skimmer lavora su un thread suo: se resta indietro (DeepCW, PC carico) salta dei blocchi, ma il suono e l'SDR no
@@ -711,15 +735,15 @@ namespace HfSunSdr.App
         /// <summary>Il numero di DeepCW si è dovuto abbassare.</summary>
         public bool DeepLimited => Settings.SkimAutoDeep && DeepLimit > 0 && DeepLimit < Settings.SkimmerDeepChannels;
 
-        /// <summary>Ogni 2 s di IQ: sopra l'80 % del tempo reale DeepCW cala di un quarto (almeno 8), sotto il 50 % risale di 4.</summary>
+        private readonly DeepGovernor _deepGov = new();
+
+        /// <summary>Ogni 2 s di IQ: il numero di segnali con DeepCW secondo il carico (vedi <see cref="DeepGovernor"/>).</summary>
         private void AdaptDeep(Skimmer sk)
         {
             int want = Settings.SkimmerDeepChannels;
-            if (!Settings.SkimAutoDeep || want <= 8) { DeepLimit = want; sk.MaxDeepChannels = want; return; }
-            int lim = DeepLimit <= 0 || DeepLimit > want ? want : DeepLimit;
-            int was = lim;
-            if (SkimmerLoad > 0.8) lim = Math.Max(8, (int)(lim * 0.75));
-            else if (SkimmerLoad < 0.5 && lim < want) lim = Math.Min(want, lim + 4);
+            if (!Settings.SkimAutoDeep) { _deepGov.Reset(); DeepLimit = want; sk.MaxDeepChannels = want; return; }
+            int was = DeepLimit <= 0 || DeepLimit > want ? want : DeepLimit;
+            int lim = _deepGov.Step(SkimmerLoad, want);
             DeepLimit = lim;
             sk.MaxDeepChannels = lim;
             if (lim < was)
