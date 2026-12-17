@@ -66,5 +66,35 @@ namespace HfSunSdr.Tests
             string now = old + "CQ TEST DE OK1RR OK1RR TEST CQ TEST DE OK1RR OK1RR TEST";
             Assert.Equal("OK1RR", sc.Pick(6, now, "SQ5KM"));
         }
+
+        [Fact]
+        public void In_pileup_chi_fa_run_prende_il_posto_dei_corrispondenti()
+        {
+            // SOTA a 7015: chi fa run è debole e non dice il suo nominativo; si sentono solo quelli che lavora
+            // finché si sentono solo loro la riga mostra quello che arriva (l'operatore può dare Block); dopo «QRZ? X» nessuno
+            // diventa sicuro, così appena chi fa run dice il suo nominativo prende il suo posto e lo tiene
+            var sc = New();
+            string t = "HA8BE HA8BE 5NN TU QRZ ED5T ED5T GM 5NN TU QRZ? N5NEN ? N5NEN 5NN TU QRZ? E73T E73T";
+            Assert.NotEqual("SP9BIJ/P", sc.Pick(7, t, "E73T"));
+            t += " E73T 5NN TU QRZ DE SP9BIJ/P";
+            Assert.Equal("SP9BIJ/P", sc.Pick(7, t, "E73T"));
+            t += " SP9XI SP9XI";
+            Assert.Equal("SP9BIJ/P", sc.Pick(7, t, "SP9XI"));
+        }
+
+        [Fact]
+        public void Dopo_QRZ_risponde_chi_chiama()
+        {
+            Assert.True(CallRoles.ScoreOf("TU QRZ? E77O E77O", "E77O", w => w) < CallRoles.Sure);
+            Assert.True(CallRoles.ScoreOf("TU E77O QRZ?", "E77O", w => w) >= 25);
+        }
+
+        [Fact]
+        public void CQ_SOTA_DE_incollato()
+        {
+            var sc = New();
+            Assert.Equal("SP9BIJ/P", sc.Pick(8, "DL? DL? DL? CQSOTADE SP9BIJ/P QSY", null));
+            Assert.Equal(new[] { "CQ", "SOTA", "DE", "SP9BIJ/P" }, CallRoles.Words("CQSOTADE SP9BIJ/P"));
+        }
     }
 }

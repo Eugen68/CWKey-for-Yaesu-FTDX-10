@@ -46,6 +46,13 @@ namespace HfSunSdr.Morse
             {
                 string w = raw.Trim('.', ',', '=');
                 if (w.Length == 0) continue;
+                // «CQSOTADE», «TUQRZDE», «CQDE»: parole incollate che finiscono con DE prima del nominativo
+                if (w.Length > 3 && w.EndsWith("DE", StringComparison.Ordinal) && GluedRunHead(w[..^2]) is { } head)
+                {
+                    list.AddRange(head);
+                    list.Add("DE");
+                    continue;
+                }
                 foreach (var r in GluedReports)
                     if (w.Length > r.Length + 2 && w.EndsWith(r, StringComparison.Ordinal) && CallReader.LooksLikeCall(w[..^r.Length]))
                     {
@@ -59,7 +66,27 @@ namespace HfSunSdr.Morse
         }
         private static readonly string[] GluedReports = { "5NN", "599", "5NNN" };
 
-        private static bool IsRunWord(string w) => w is "CQ" or "TEST" or "QRZ" or "UP" or "DWN" or "DOWN" or "QRZ?";
+        /// <summary>«CQSOTA» → CQ SOTA, «TUQRZ» → TU QRZ: solo parole di chi fa run incollate, altrimenti null.</summary>
+        private static List<string>? GluedRunHead(string s)
+        {
+            var parts = new List<string>();
+            string[] known = { "CQ", "TEST", "QRZ", "TU", "SOTA", "POTA", "WWFF", "IOTA", "DX" };
+            while (s.Length > 0)
+            {
+                string? hit = null;
+                foreach (var k in known) if (s.StartsWith(k, StringComparison.Ordinal) && (hit == null || k.Length > hit.Length)) hit = k;
+                if (hit == null) return null;
+                parts.Add(hit);
+                s = s[hit.Length..];
+            }
+            return parts.Count > 0 && parts[0] is "CQ" or "TU" or "QRZ" or "TEST" ? parts : null;
+        }
+
+        private static bool IsRunWord(string w) => w is "CQ" or "TEST" or "QRZ" or "UP" or "QRZ?" or "SOTA" or "POTA" or "WWFF" or "IOTA";
+        /// <summary>Parole dopo le quali chi fa run aspetta: il nominativo che segue è di chi chiama (QRZ? ED5T), non di chi fa run.</summary>
+        private static bool IsInvite(string w) => w is "QRZ" or "QRZ?" or "UP";
+        /// <summary>Parole che chi fa run manda subito dopo il nominativo del corrispondente (ED5T ?, ED5T GM 5NN, ED5T R).</summary>
+        private static bool IsAnswer(string w) => w is "?" or "GM" or "GA" or "GE" or "R" or "RR" or "AGN";
         private static bool IsReport(string w) => w is "5NN" or "5NNN" or "ENN" or "5NNTU" || Rst.IsReport(w);
         private static bool Skip(string w) => w.Length < 3 || IsRunWord(w) || IsReport(w) || w is "DE" or "TU" or "TNX" or "AGN" or "PSE";
 
@@ -82,17 +109,19 @@ namespace HfSunSdr.Morse
                 catch (Exception) { continue; }
                 if (call == null || (own.Length > 0 && (call == own || Array.IndexOf(call.Split('/'), own) >= 0))) continue;
                 string prev = i > 0 ? words[i - 1] : "", next = i + 1 < words.Count ? words[i + 1] : "";
+                // vicino a una parola di run; QRZ/UP prima del nominativo non contano (QRZ? ED5T: risponde chi chiama)
                 bool cq = false;
-                for (int k = Math.Max(0, i - 2); k <= Math.Min(words.Count - 1, i + 2) && !cq; k++) cq = IsRunWord(words[k]);
+                for (int k = Math.Max(0, i - 2); k <= Math.Min(words.Count - 1, i + 2) && !cq; k++)
+                    cq = IsRunWord(words[k]) && !(k < i && IsInvite(words[k]) && !(k == i - 2 && words[i - 1] == "DE"));
                 int score = 1;
                 if (prev == "DE") score += cq ? 4 : 1;
                 // «CQ DE X X»: anche la ripetizione (letta magari diversa, «CQ DE IIEOZME/6 I2ZTME/7 UP») è chi chiama
                 else if (i >= 3 && words[i - 2] == "DE" && words[i - 3] is "CQ" or "TEST") score += 4;
-                if (IsRunWord(prev)) score += 3;
+                if (IsRunWord(prev) && !IsInvite(prev)) score += 3;
                 if (IsRunWord(next)) score += 3;                       // TU X UP, X TEST, TU X QRZ?
                 if (prev == "TU" && (IsRunWord(next) || next == "?")) score += 2;
                 if ((prev == w || next == w) && cq) score += 2;
-                if (IsReport(next) || next == "TU" && prev != "DE") score -= 3;   // DL7AOM 5NN, X TU 5NN: il corrispondente
+                if (IsReport(next) || next == "TU" && prev != "DE" || IsAnswer(next)) score -= 3;   // DL7AOM 5NN, X TU 5NN, ED5T ?, ED5T GM: il corrispondente
                 score *= cq || score <= 0 ? CqWeight : PlainWeight;
                 scores[call] = scores.TryGetValue(call, out var o) ? (o.Score + score, i, o.Count + 1) : (score, i, 1);
             }
