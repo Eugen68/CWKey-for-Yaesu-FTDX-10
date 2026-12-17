@@ -9,6 +9,7 @@ CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an *
 - **LNA and gain reduction per band**, changed live (**LNA − / +** next to OVL, no reconnect), and **auto LNA** (button **A**): one step up after frequent overload, back down after 5 minutes of quiet.
 - **Skimmer list**: frequencies accurate to a few Hz; the frequency turns **green** when the radio is on the station (±15 Hz) and **yellow** within ±50 Hz; **right-click** a row to look up the callsign on **QRZ.com**.
 - **Band strip and list work together**: hover a station mark on the band strip to see its frequency, callsign, country and last decoded text, and its row lights up in the list. Hover a row in the list and a **green triangle** under the strip points to that station. When the strip is zoomed in (mouse wheel), moving the mouse to the left or right edge scrolls it that way, and hovering a station that is off view scrolls to it, fast when far away and slowing down as it gets close.
+- **Enhanced decoding engine** from CWK PRO 1.4 (IZ0JNY and JI0VIF): callsigns re-read from the DeepCW probabilities against the callsign database, with repeats added up; QRN and key clicks cleaned before DeepCW; weak signals read only by DeepCW enter the skimmer list; **Trust** button in the skimmer (on by default) to show only rows with a trusted callsign or readable text.
 - **DeepCW text after about 1 s** instead of 2 s (same error rate on the test bench); adjustable with `DeepCwDelaySeconds` in the settings file.
 - **Sleep and wake-up**: the RSP is closed before Windows sleeps and reopened on wake-up; if the SDRplay API service crashed, CWKey restarts it.
 - Version in the window title, its own installer and settings (`%APPDATA%\CWKey-YO9VA`), so it can live next to the original CWKey; the ⬆ button points to new CWKey-YO9VA versions.
@@ -122,6 +123,8 @@ sunkey-cli simulate [--port 40001]                     fake TCI radio
 sunkey-cli bench                                       classic decoder quality
 sunkey-cli bench-hard [--guard 1.0]                    classic and DeepCW on hard signals
 sunkey-cli bench-skimmer --rate 96000 --stations 48 --deep 48   skimmer speed
+sunkey-cli bench-core [--n 60]                         callsign re-reading, old vs enhanced engine
+sunkey-cli bench-load --stations 48                    CPU cost of the enhanced engine in the skimmer
 sunkey-cli scp SCP.DB YO9VA K3LE                       test the callsign database
 sunkey-cli rsp-test --freq 14040000                    test the SDRplay RSP
 ```
