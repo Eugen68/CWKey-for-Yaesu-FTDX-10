@@ -24,6 +24,8 @@ namespace HfSunSdr.Morse
         private CallDatabase(string path) { Path = path; }
 
         public bool Contains(string call) => _rate.ContainsKey(Base(call));
+        /// <summary>Tutti i nominativi con la loro attività (per i banchi di prova).</summary>
+        public IEnumerable<KeyValuePair<string, int>> All => _rate;
         public int Rate(string call) => _rate.TryGetValue(Base(call), out int r) ? r : 0;
 
         /// <summary>

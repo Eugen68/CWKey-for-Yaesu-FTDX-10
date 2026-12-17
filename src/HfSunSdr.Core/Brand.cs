@@ -59,5 +59,16 @@ namespace HfSunSdr
         public static string RadioApp => Yaesu ? "FTDX10" : Flex ? "SmartSDR" : Icom ? "Icom" : "ExpertSDR3";
         /// <summary>Il collegamento con la radio: TCI, l'API di SmartSDR, CI-V o il CAT.</summary>
         public static string Link => Yaesu ? "CAT" : Flex ? "SmartSDR" : Icom ? "CI-V" : "TCI";
+
+        /// <summary>
+        /// Nuovo motore di decodifica del Core (da CWK PRO 1.4 di IZ0JNY/JI0VIF): nominativi riletti con il database,
+        /// ripetizioni sommate, pulizia del QRN, segnali letti solo da DeepCW nell'elenco dello skimmer.
+        /// OLD_ENGINE solo per le prove di confronto.
+        /// </summary>
+#if OLD_ENGINE
+        public const bool NewEngine = false;
+#else
+        public const bool NewEngine = true;
+#endif
     }
 }

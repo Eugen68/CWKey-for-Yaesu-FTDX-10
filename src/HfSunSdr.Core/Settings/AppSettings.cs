@@ -249,6 +249,8 @@ namespace HfSunSdr.Settings
         /// <summary>Skimmer: mostra solo chi dà un rapporto 599 o 5NN (con «CQ only» acceso insieme: l'uno o l'altro).</summary>
         public bool SkimOnly599 { get; set; }
         public bool SkimOnlyNew { get; set; }
+        /// <summary>Skimmer: «Trust» mostra solo le righe con nominativo affidabile o testo leggibile (DecodeQuality). Acceso di serie.</summary>
+        public bool SkimTrust { get; set; } = true;
         /// <summary>Modo contest: Invio manda la macro giusta (CQ → scambio → TU e log), il progressivo sale dopo il log.</summary>
         public bool ContestMode { get; set; }
         /// <summary>Funzione 599: frecce 1 e 2 dell'ultimo e penultimo 599, spot 599 e analisi del Pile Up. Tasto «599».</summary>

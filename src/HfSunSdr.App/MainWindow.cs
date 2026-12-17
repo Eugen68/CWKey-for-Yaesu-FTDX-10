@@ -163,7 +163,7 @@ namespace HfSunSdr.App
         // nominativi già collegati, dal proprio file .adi (in memoria)
         private readonly HfSunSdr.Logging.WorkedLog _worked = new();
         private readonly SolidColorBrush _newBrush = new(Colors.LawnGreen), _bandBrush = new(Colors.Yellow), _dupeBrush = new(Colors.Gray);
-        private readonly ToggleButton _contest, _b599, _onlyCq, _only599, _onlyNew, _pileBtn;
+        private readonly ToggleButton _contest, _b599, _onlyCq, _only599, _onlyNew, _onlyCalls, _pileBtn;
         // pile-up: riconosciuto dallo skimmer (si spegne da solo un minuto dopo) oppure acceso/spento a mano col tasto
         private bool? _pileManual;
         private HfSunSdr.Spots.PileupInfo? _pileInfo;
@@ -536,9 +536,14 @@ namespace HfSunSdr.App
             _only599 = new ToggleButton { Content = "599 only", IsChecked = s.SkimOnly599, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_only599, Lang.T("Mostra solo le stazioni che danno un rapporto RST: 599, 5NN, 579, 57N, 559, 449… (insieme a «CQ only»: chi chiama CQ o dà il rapporto)", "Shows only stations giving an RST report: 599, 5NN, 579, 57N, 559, 449… (together with \"CQ only\": those calling CQ or giving the report)", "Muestra solo las estaciones que dan un reporte RST: 599, 5NN, 579, 57N, 559, 449… (junto con «CQ only»: las que llaman CQ o dan el reporte)", "N'affiche que les stations qui donnent un report RST : 599, 5NN, 579, 57N, 559, 449… (avec « CQ only » : celles qui appellent CQ ou donnent le report)", "Показывает только станции, дающие рапорт RST: 599, 5NN, 579, 57N, 559, 449… (вместе с «CQ only»: дающие CQ или рапорт)", "Zeigt nur Stationen, die einen RST-Rapport geben: 599, 5NN, 579, 57N, 559, 449… (zusammen mit „CQ only“: CQ-Rufer oder Rapport)"));
             _only599.Click += (_, _) => { _s.SkimOnly599 = _only599.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            _onlyCalls = new ToggleButton { Content = "Trust", IsChecked = s.SkimTrust, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
+            ToolTip.SetTip(_onlyCalls, Lang.T("Trust: mostra solo le righe decodificate bene (nominativo affidabile, oppure testo leggibile secondo la sicurezza di DeepCW e le parole sensate). Spento: si vedono tutte", "Trust: shows only well decoded rows (trusted callsign, or readable text by DeepCW confidence and sensible words). Off: all rows are shown", "Trust: muestra solo las filas bien decodificadas (indicativo fiable, o texto legible según la seguridad de DeepCW y las palabras con sentido). Apagado: se ven todas", "Trust : n'affiche que les lignes bien décodées (indicatif fiable, ou texte lisible selon la confiance de DeepCW et les mots sensés). Éteint : toutes les lignes s'affichent", "Trust: показывает только хорошо декодированные строки (надёжный позывной или читаемый текст по уверенности DeepCW и осмысленным словам). Выкл.: видны все", "Trust: zeigt nur gut dekodierte Zeilen (verlässliches Rufzeichen oder lesbarer Text nach DeepCW-Sicherheit und sinnvollen Wörtern). Aus: alle Zeilen sichtbar"));
+            _onlyCalls.Click += (_, _) => { _s.SkimTrust = _onlyCalls.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            DockPanel.SetDock(_onlyCalls, Dock.Right);
             DockPanel.SetDock(_onlyNew, Dock.Right);
             DockPanel.SetDock(_onlyCq, Dock.Right);
             DockPanel.SetDock(_only599, Dock.Right);
+            skBar.Children.Add(_onlyCalls);
             skBar.Children.Add(_onlyNew);
             skBar.Children.Add(_onlyCq);
             skBar.Children.Add(_only599);
@@ -1249,7 +1254,7 @@ namespace HfSunSdr.App
                 if (ch != null)
                 {
                     string text = ch.Text.Trim();
-                    CopyFromSkimmer(ch.FrequencyHz, Callsign.Find(text, _engine.Calls), text);
+                    CopyFromSkimmer(ch.FrequencyHz, _engine.CallOf(ch, text), text);
                 }
                 Log(Lang.T($"Nuova frequenza {Qrg(f)}: schermo pulito", $"New frequency {Qrg(f)}: screen cleared", $"Nueva frecuencia {Qrg(f)}: pantalla borrada", $"Nouvelle fréquence {Qrg(f)} : écran effacé", $"Новая частота {Qrg(f)}: экран очищен", $"Neue Frequenz {Qrg(f)}: Anzeige gelöscht") + (ch != null ? Lang.T(", testo dallo skimmer", ", text from the skimmer", ", texto desde el skimmer", ", texte depuis le skimmer", ", текст из скиммера", ", Text vom Skimmer") : ""));
             }
@@ -1382,7 +1387,11 @@ namespace HfSunSdr.App
             catch (Exception ex) { Log(Lang.T("Stato a Log4OM: ", "Status to Log4OM: ", "Estado a Log4OM: ", "État vers Log4OM : ", "Состояние в Log4OM: ", "Status an Log4OM: ") + ex.Message); }
         }
 
-        private void ClearDecode() { _rxText.Clear(); _rxPending.Text = ""; RenderRx(); _wf.ClearChars(); }
+        private void ClearDecode()
+        {
+            _rxText.Clear(); _rxPending.Text = ""; RenderRx(); _wf.ClearChars();
+            if (_engine.Receiver.Deep is { } d) _engine.MainFromFrame = HfSunSdr.Morse.CallReader.LastFrame(d) + 1;
+        }
 
         private void Log(string l) => _engine.LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}");
 
@@ -1737,12 +1746,12 @@ namespace HfSunSdr.App
                     {
                         double a = Audio(c.FrequencyHz);
                         if (a < HWaterfall.MinHz || a > HWaterfall.MaxHz) continue;
-                        if (show && Callsign.Find(c.Text, _engine.Calls) is { } call) _wf.Labels.Add((a, call, false));
+                        if (show && _engine.CallOf(c, c.Text) is { } call) _wf.Labels.Add((a, call, false));
                     }
             }
             // il decodificatore principale: l'ultimo nominativo nel testo recente, sul segnale che sta seguendo
             int n = Math.Min(_rxText.Length, 160);
-            if (n > 0 && AppSettings.InSunKey(_s.SpotsWhere) && Callsign.Find(_rxText.ToString(_rxText.Length - n, n), _engine.Calls) is { } mine
+            if (n > 0 && AppSettings.InSunKey(_s.SpotsWhere) && _engine.MainCall(_rxText.ToString(_rxText.Length - n, n)) is { } mine
                 && !_wf.Labels.Any(l => !l.cluster && l.call == mine))
                 _wf.Labels.Add((_engine.Receiver.DecodeHz, mine, false));
             if (_decodePanel.IsVisible) _wf.InvalidateVisual();
@@ -1761,7 +1770,7 @@ namespace HfSunSdr.App
             {
                 if (c.CharCount < 3) continue;   // niente righe per i segnali che non hanno ancora dato testo
                 string text0 = c.Text;
-                string? call0 = Callsign.Find(text0.Trim(), _engine.Calls);
+                string? call0 = _engine.CallOf(c, text0.Trim());
                 if (call0 != null) stationCalls[c.Id] = call0;
                 // righe di solo rumore («I EI EEE EE IE»): non si mostrano
                 {
@@ -1773,6 +1782,7 @@ namespace HfSunSdr.App
                 // filtri «solo CQ» e «solo nuovi» (i doppi su questa banda spariscono)
                 // «CQ only» e «599 only»: con tutti e due accesi basta l'uno o l'altro
                 if ((_s.SkimOnlyCq || _s.SkimOnly599) && !((_s.SkimOnlyCq && isCq) || (_s.SkimOnly599 && Is599Text(text0)))) continue;
+                if (_s.SkimTrust && HfSunSdr.Morse.DecodeQuality.Score(text0, c.DeepStream, _engine.Calls) < (call0 != null ? HfSunSdr.Morse.DecodeQuality.CallThreshold : HfSunSdr.Morse.DecodeQuality.Threshold)) continue;   // «Trust»: solo righe decodificate bene (con un nominativo basta meno)
                 if (_s.SkimOnlyNew && (call0 == null || _worked.Status(call0, band) == HfSunSdr.Logging.WorkedStatus.Dupe)) continue;
                 seen.Add(c.Id);
                 if (!_rowById.TryGetValue(c.Id, out var r))
@@ -1787,7 +1797,7 @@ namespace HfSunSdr.App
                 r.Freq = Qrg(c.FrequencyHz);
                 r.FreqBrush = OnStationBrush(c.FrequencyHz);
                 string text = c.Text.Trim();
-                string? call = Callsign.Find(text, _engine.Calls);
+                string? call = _engine.CallOf(c, text);
                 r.Call = call ?? "";
                 r.IsDx = _dx.Length > 0 && (call == _dx || System.Text.RegularExpressions.Regex.IsMatch(text.Length > 80 ? text[^80..] : text, $@"(?<![A-Z0-9/]){System.Text.RegularExpressions.Regex.Escape(_dx)}(?![A-Z0-9/])"));
                 if (r.IsDx) { call = _dx; r.Call = _dx; _dxHz = c.FrequencyHz; _dxSeen = DateTime.UtcNow; }

@@ -103,6 +103,26 @@ namespace HfSunSdr.App
         public string? ModelError { get; }
         /// <summary>Il testo viene da DeepCW (modello caricato e acceso).</summary>
         public bool DeepActive => Receiver.Deep != null && Receiver.UseDeep;
+
+        /// <summary>
+        /// Il nominativo di un segnale dello skimmer. Nuovo motore: riletto dal Core sulle probabilità di DeepCW con il database
+        /// (strade 1 e 2); altrimenti, e per i segnali senza DeepCW, dal testo.
+        /// </summary>
+        public string? CallOf(SkimmerChannel c, string text)
+        {
+            if (HfSunSdr.Brand.NewEngine && c.DeepStream is { } d) return Morse.CallReader.Read(d, Calls)?.Call;
+            return Morse.Callsign.Find(text, Calls);
+        }
+
+        /// <summary>Colonna di DeepCW da cui legge il nominativo della finestra di decodifica (si sposta quando lo schermo si pulisce).</summary>
+        public int MainFromFrame;
+
+        /// <summary>Il nominativo nella finestra di decodifica: nuovo motore dal Core, altrimenti dal testo recente.</summary>
+        public string? MainCall(string recentText)
+        {
+            if (HfSunSdr.Brand.NewEngine && DeepActive) return Morse.CallReader.Read(Receiver.Deep!, Calls, MainFromFrame)?.Call;
+            return Morse.Callsign.Find(recentText, Calls);
+        }
         public bool SkimmerOn { get; private set; }
         /// <summary>Rapporti 599 decodificati dallo skimmer: frequenza e nominativo del canale.</summary>
         public readonly ConcurrentQueue<(long hz, string call)> Reports = new();
@@ -154,6 +174,7 @@ namespace HfSunSdr.App
             PowerEvents.Suspending += OnSuspending;
             PowerEvents.Resumed += OnResumed;
             DeepCwStream.DefaultGuardSeconds = Math.Clamp(s.DeepCwDelaySeconds, 0.5, 3);
+            DeepCwStream.DefaultBlanker = HfSunSdr.Brand.NewEngine;
             HfSunSdr.Brand.Flex = s.IsFlex;
             HfSunSdr.Brand.Icom = s.IsIcom;
             HfSunSdr.Brand.Yaesu = s.IsYaesu;
@@ -409,7 +430,7 @@ namespace HfSunSdr.App
                 // IC-7610: l'IQ ridotto da 1,92 MHz cala negli ultimi kHz dei bordi; lì non si cercano segnali
                 if (Tci is IcomClient) sk.EdgeFraction = 0.10;
                 sk.SpectrumRow += r => LastSkimmerRow = (float[])r.Clone();
-                sk.Report599 += (ch, _) => Reports.Enqueue((ch.FrequencyHz, Morse.Callsign.Find(ch.Text) ?? ""));
+                sk.Report599 += (ch, _) => Reports.Enqueue((ch.FrequencyHz, (HfSunSdr.Brand.NewEngine ? CallOf(ch, ch.Text) : Morse.Callsign.Find(ch.Text)) ?? ""));
                 Skimmer = sk;
             }
             if (sk.CenterHz != center) { sk.Clear(); sk.SetCenter(center); }

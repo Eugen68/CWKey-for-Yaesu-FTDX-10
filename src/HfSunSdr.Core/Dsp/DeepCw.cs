@@ -76,6 +76,24 @@ namespace HfSunSdr.Dsp
         public void Dispose() => _session.Dispose();
     }
 
+    /// <summary>Caratteri decisi e probabilità di un flusso DeepCW in un certo istante (non cambia più).</summary>
+    public sealed class DecodedSnapshot
+    {
+        private readonly List<float[]> _rows;
+        private readonly int _base;
+        public IReadOnlyList<DecodedSpan> Spans { get; }
+        public long Version { get; }
+        public DecodedSnapshot(List<DecodedSpan> spans, List<float[]> rows, int rowBase, long version) { Spans = spans; _rows = rows; _base = rowBase; Version = version; }
+        /// <summary>Colonne già decise (anche le pause dopo l'ultimo carattere).</summary>
+        public int RowEnd => _base + _rows.Count;
+        public float[]? Row(int frame) => frame >= _base && frame < _base + _rows.Count ? _rows[frame - _base] : null;
+        /// <summary>Ultima colonna dei caratteri decisi (0 se nessuno).</summary>
+        public int LastFrame => Spans.Count > 0 ? Spans[^1].End : 0;
+    }
+
+    /// <summary>Un carattere deciso da DeepCW con le colonne del modello che occupa (30 ms l'una).</summary>
+    public readonly record struct DecodedSpan(char Char, int Start, int End);
+
     /// <summary>Un carattere decodificato e il suo istante (secondi dall'inizio del flusso).</summary>
     public readonly record struct DeepCwChar(string Text, double Seconds);
 
@@ -109,6 +127,20 @@ namespace HfSunSdr.Dsp
             get => _target;
             set { if (Math.Abs(value - _target) > 0.01) { _target = value; _tablesFor = double.NaN; } }
         }
+        /// <summary>
+        /// Pulizia prima di DeepCW (CWK Core, strada 3): i disturbi a banda larga (QRN, click di una stazione forte vicina)
+        /// alzano insieme tutte le righe attorno al segnale; si guardano le righe vicine (da 75 a 300 Hz,
+        /// esclusa quella del segnale) e dove salgono tutte insieme per un attimo la riga del segnale non può salire oltre
+        /// le colonne pulite accanto.
+        /// </summary>
+        public bool Blanker { get; set; } = DefaultBlanker;
+        public static bool DefaultBlanker = false;
+        /// <summary>Una colonna è disturbata se le righe vicine salgono oltre queste volte il solito (in potenza).</summary>
+        public static double BlankerThreshold = 6.0;
+        /// <summary>Colonne disturbate di fila oltre le quali non si interviene (15 ms l'una).</summary>
+        public static int MaxBlankFrames = 4;
+        /// <summary>Percentile delle righe vicine usato come riferimento (0,4 = robusto alle portanti delle stazioni vicine).</summary>
+        public static double BlankerQuantile = 0.4;
         /// <summary>Metà banda usata dal modello largo (Hz); il «narrow» usa sempre 3 righe.</summary>
         public double HalfWidthHz { get; set; } = 25;
         public event Action<string>? Text;
@@ -131,10 +163,32 @@ namespace HfSunSdr.Dsp
 
         /// <summary>Ritardo prima che il testo diventi definitivo (s).</summary>
         public double GuardSeconds => _guardSeconds;
+        /// <summary>Colonne di uscita del modello al secondo (una ogni 30 ms).</summary>
+        public const double FramesPerSecond = Stitcher.Fps;
+        /// <summary>Log-probabilità (42 classi) della colonna <paramref name="frame"/> già decisa, se è ancora in memoria (ultimi 60 s).</summary>
+        public float[]? LogProbRow(int frame) => _st.HistoryRow(frame);
+        /// <summary>Caratteri già decisi con le loro colonne (ultimi 60 s), spazi compresi.</summary>
+        public IReadOnlyList<DecodedSpan> Committed => _committedSpans;
+        private readonly List<DecodedSpan> _committedSpans = new();
+
+        private readonly object _sync = new();
+        /// <summary>Cresce ogni volta che arrivano caratteri decisi (per non rileggere i nominativi senza motivo).</summary>
+        public long Version { get; private set; }
+
+        /// <summary>Copia dei caratteri decisi e delle loro probabilità, da leggere da un altro thread.</summary>
+        public DecodedSnapshot Snapshot()
+        {
+            lock (_sync)
+            {
+                var rows = new List<float[]>(_st.HistoryEnd - _st.HistoryStart);
+                for (int f = _st.HistoryStart; f < _st.HistoryEnd; f++) rows.Add(_st.HistoryRow(f)!);
+                return new DecodedSnapshot(new List<DecodedSpan>(_committedSpans), rows, _st.HistoryStart, Version);
+            }
+        }
 
         public void Reset()
         {
-            _st.Reset();
+            lock (_sync) { _committedSpans.Clear(); _st.Reset(); Version++; }
             _total = 0;
             _nextEnd = (long)(_guardSeconds * DeepCwModel.SampleRate);
             _transcript.Clear();
@@ -199,8 +253,22 @@ namespace HfSunSdr.Dsp
             var spec = Spectrogram(seg, out int frames);
             var logits = _model.Run(spec, frames, out int outFrames);
             LastRunMs = sw.Elapsed.TotalMilliseconds;
-            _st.AddWindow((int)(startSample / Stitcher.Hop), logits, outFrames, final);
-            var (text, spans, prepend) = _st.Take(final);
+            string text; List<Stitcher.Span> spans; bool prepend;
+            lock (_sync)
+            {
+                _st.AddWindow((int)(startSample / Stitcher.Hop), logits, outFrames, final);
+                (text, spans, prepend) = _st.Take(final);
+                if (spans.Count > 0)
+                {
+                    if (prepend && _committedSpans.Count > 0 && _committedSpans[^1].Char != ' ')
+                        _committedSpans.Add(new DecodedSpan(' ', spans[0].Start, spans[0].Start));
+                    foreach (var sp in spans) _committedSpans.Add(new DecodedSpan(sp.Char, sp.Start, sp.End));
+                    int keep = _st.HistoryStart, k = 0;
+                    while (k < _committedSpans.Count && _committedSpans[k].Start < keep) k++;
+                    if (k > 0) _committedSpans.RemoveRange(0, k);
+                    Version++;
+                }
+            }
             if (PendingChanged != null)
             {
                 string pend = _st.PendingText;
@@ -251,6 +319,62 @@ namespace HfSunSdr.Dsp
             _tablesFor = _target;
         }
 
+        private Fft? _fft;
+        private float[] _fre = Array.Empty<float>(), _fim = Array.Empty<float>(), _ref = Array.Empty<float>(), _hann = Array.Empty<float>();
+
+        private void Blank(float[] p, int frames, float[] spec, int bins, int rows)
+        {
+            const int N = DeepCwModel.FftLength, H = DeepCwModel.HopLength;
+            if (_fft == null)
+            {
+                _fft = new Fft(N); _fre = new float[N]; _fim = new float[N]; _ref = new float[64];
+                _hann = new float[N];
+                for (int n = 0; n < N; n++) _hann[n] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * n / N));
+            }
+            // righe di riferimento: da 75 a 300 Hz sopra e sotto il segnale
+            var refBins = new List<int>();
+            for (int k = 1; k < N / 2; k++)
+            {
+                double d = Math.Abs(k * DeepCwModel.BinHz - _target);
+                if (d >= 75 && d <= 300) refBins.Add(k);
+            }
+            if (refBins.Count < 8) return;
+            if (_ref.Length < refBins.Count) _ref = new float[refBins.Count];
+            var level = new float[frames];
+            for (int t = 0; t < frames; t++)
+            {
+                int o = t * H;
+                for (int n = 0; n < N; n++) { _fre[n] = p[o + n] * _hann[n]; _fim[n] = 0; }
+                _fft!.Forward(_fre, _fim);
+                for (int i = 0; i < refBins.Count; i++) { int k = refBins[i]; _ref[i] = _fre[k] * _fre[k] + _fim[k] * _fim[k]; }
+                Array.Sort(_ref, 0, refBins.Count);
+                level[t] = _ref[(int)(BlankerQuantile * (refBins.Count - 1))];
+            }
+            var sorted = (float[])level.Clone();
+            Array.Sort(sorted);
+            float baseLevel = sorted[sorted.Length / 2];
+            // colonne disturbate: le righe vicine si alzano tutte insieme oltre BlankerThreshold volte il solito.
+            // Lì la riga del segnale non si può credere: si limita al valore più alto delle colonne pulite subito prima e dopo
+            // (un punto o una linea veri restano, il colpo di QRN o il click sparisce)
+            var bad = new bool[frames];
+            float thr = baseLevel * (float)BlankerThreshold;
+            for (int t = 0; t < frames; t++) bad[t] = level[t] > thr;
+            for (int r = 0; r < rows; r++)
+            {
+                int ri = _rowIndex[r];
+                for (int t = 0; t < frames; t++)
+                {
+                    if (!bad[t]) continue;
+                    int a = t - 1; while (a >= 0 && bad[a]) a--;
+                    int b = t + 1; while (b < frames && bad[b]) b++;
+                    float lim = Math.Max(a >= 0 ? spec[a * bins + ri] : 0, b < frames ? spec[b * bins + ri] : 0);
+                    if (b - a - 1 > MaxBlankFrames) continue;   // disturbo troppo lungo: non è un colpo
+                    int i = t * bins + ri;
+                    if (spec[i] > lim) spec[i] = lim;
+                }
+            }
+        }
+
         internal float[] RawCenter(float[] audio)
         {
             Tables();
@@ -296,6 +420,8 @@ namespace HfSunSdr.Dsp
                     populated[t * rows + r] = m;
                 }
             }
+            if (Blanker) Blank(p, frames, spec, bins, rows);
+            for (int t = 0; t < frames; t++) for (int r = 0; r < rows; r++) populated[t * rows + r] = spec[t * bins + _rowIndex[r]];
             Array.Sort(populated);
             const double q = 0.9;
             double rayleigh = Math.Sqrt(-2 * Math.Log(1 - q));
@@ -322,7 +448,16 @@ namespace HfSunSdr.Dsp
 
             private int _rowBase;
             private readonly List<float[]> _sums = new();
+            private readonly List<float[]> _raw = new();     // come _sums ma senza la dilatazione: servono le probabilità vere
             private readonly List<float> _weights = new();
+            // probabilità (log) delle colonne già decise, per rileggere i nominativi (ultimi HistoryFrames)
+            public const int HistoryFrames = 2000;            // 60 s
+            private readonly List<float[]> _hist = new();
+            private int _histBase;
+            public int HistoryStart => _histBase;
+            public int HistoryEnd => _histBase + _hist.Count;
+            /// <summary>Riga di log-probabilità (42 classi, normalizzata) della colonna <paramref name="frame"/>, o null se non c'è più.</summary>
+            public float[]? HistoryRow(int frame) => frame >= _histBase && frame < _histBase + _hist.Count ? _hist[frame - _histBase] : null;
             private int _covered, _frozen, _committed;
             private int _prevSym;   // 0 nessuno, 1 carattere, 2 spazio
             private int _blankFrames;
@@ -330,7 +465,7 @@ namespace HfSunSdr.Dsp
 
             public void Reset()
             {
-                _rowBase = 0; _sums.Clear(); _weights.Clear();
+                _rowBase = 0; _sums.Clear(); _raw.Clear(); _weights.Clear(); _hist.Clear(); _histBase = 0;
                 _covered = _frozen = _committed = 0; _prevSym = 0; _blankFrames = 0; _hasText = false;
             }
 
@@ -354,7 +489,7 @@ namespace HfSunSdr.Dsp
             {
                 if (T <= 0) { if (final) _frozen = _covered; return; }
                 int end = start + T;
-                while (_rowBase + _weights.Count < end) { _sums.Add(new float[C]); _weights.Add(0); }
+                while (_rowBase + _weights.Count < end) { _sums.Add(new float[C]); _raw.Add(new float[C]); _weights.Add(0); }
                 var lp = (float[])logits.Clone();
                 for (int t = 0; t < T; t++) LogSoftmax(lp, t * C);
                 // dilatazione di un passo: ogni carattere vale anche nelle colonne vicine (il vuoto no)
@@ -379,7 +514,8 @@ namespace HfSunSdr.Dsp
                     int row = start + f - _rowBase;
                     if (row < 0) continue;
                     var s = _sums[row];
-                    for (int c = 0; c < C; c++) s[c] += w * dl[f * C + c];
+                    var rw = _raw[row];
+                    for (int c = 0; c < C; c++) { s[c] += w * dl[f * C + c]; rw[c] += w * lp[f * C + c]; }
                     _weights[row] += w;
                 }
                 _covered = Math.Max(_covered, end);
@@ -459,7 +595,20 @@ namespace HfSunSdr.Dsp
                 }
                 if (release > _committed) { _prevSym = ps; _blankFrames = bf; _committed = (int)release; }
                 int drop = Math.Min(_committed - _rowBase, _weights.Count);
-                if (drop > 0) { _sums.RemoveRange(0, drop); _weights.RemoveRange(0, drop); _rowBase += drop; }
+                if (drop > 0)
+                {
+                    if (_hist.Count == 0) _histBase = _rowBase;
+                    for (int i = 0; i < drop; i++)
+                    {
+                        float w = _weights[i];
+                        var row = new float[C];
+                        if (w > 0) { var rw = _raw[i]; for (int c = 0; c < C; c++) row[c] = rw[c] / w; LogSoftmax(row, 0); }
+                        else { for (int c = 0; c < C; c++) row[c] = -30; row[Blank] = 0; }
+                        _hist.Add(row);
+                    }
+                    if (_hist.Count > HistoryFrames) { int k = _hist.Count - HistoryFrames; _hist.RemoveRange(0, k); _histBase += k; }
+                    _sums.RemoveRange(0, drop); _raw.RemoveRange(0, drop); _weights.RemoveRange(0, drop); _rowBase += drop;
+                }
                 // testo ancora provvisorio (gli ultimi 2 s): si mostra subito, può ancora cambiare
                 Pending.Clear();
                 foreach (var sp in spans.GetRange(cc, spans.Count - cc)) if (sp.End >= _committed) Pending.Add(sp);
