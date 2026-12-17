@@ -110,5 +110,25 @@ namespace HfSunSdr.Tests
             Assert.True(d[999] < 0.05f);          // e alla fine del buco
             Assert.Equal(0f, d[1500]);
         }
+
+        [Fact]
+        public void Dopo_una_raffica_si_recupera_senza_saltare()
+        {
+            // 1 s di tono a 600 Hz arriva tutto insieme: niente salti, la coda cala suonando un po' più veloce
+            var r = new AudioRing(48000, 1.5, 0.15);
+            var tone = new float[48000];
+            for (int i = 0; i < tone.Length; i++) tone[i] = (float)Math.Sin(2 * Math.PI * 600 * i / 48000.0);
+            r.Write(tone);
+            var d = new float[480];
+            float maxStep = 0, prev = 0;
+            for (int k = 0; k < 60; k++)
+            {
+                r.Read(d);
+                foreach (float v in d) { if (k > 0) maxStep = Math.Max(maxStep, Math.Abs(v - prev)); prev = v; }
+            }
+            Assert.Equal(0, r.Drops);
+            Assert.True(r.Count < 48000 - 60 * 480);   // più veloce del tempo reale
+            Assert.True(maxStep < 0.1f, $"salto {maxStep}");   // un 600 Hz cambia al massimo ~0,08 per campione
+        }
     }
 }

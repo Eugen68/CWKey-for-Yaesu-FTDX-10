@@ -941,7 +941,7 @@ namespace HfSunSdr.App
             int outSel = Math.Max(0, outNames.IndexOf(s.SdrAudioDevice));
             var sdrOut = Add(Lang.T("Uscita audio", "Audio output"), new ComboBox { ItemsSource = outNames, SelectedIndex = outSel, MaxWidth = 320 });
             var sdrWidth = Add(Lang.T("Filtro (Hz)", "Filter (Hz)"), new ComboBox { ItemsSource = new[] { "250", "500", "1000" }, SelectedIndex = s.SdrAudioWidth switch { 250 => 0, 1000 => 2, _ => 1 } });
-            var sdrVol = Add(Lang.T("Volume (%)", "Volume (%)"), Num(s.SdrAudioVolume, 0, 100, 5));
+            var sdrVol = Add(Lang.T("Volume (%)", "Volume (%)"), Num(s.SdrAudioVolume, 0, 200, 5));
             var journal = Add(Lang.T("Giornale delle stazioni", "Station journal"), new CheckBox { IsChecked = s.SkimJournal, Content = Lang.T("un file per sessione in Documenti › CWKey › Skimmer", "one file per session in Documents › CWKey › Skimmer") });
             ToolTip.SetTip(journal, Lang.T("Una riga per ogni stazione trovata, nominativo, pausa, ripresa e uscita (con l'ultimo testo), con l'ora UTC: per ritrovare dopo chi c'era e dove. Clic destro su «Skimmer ON»: apri la cartella",
                 "One line for every station found, callsign, pause, return and exit (with the last text), with UTC time: to find later who was there and where. Right-click «Skimmer ON»: open the folder"));

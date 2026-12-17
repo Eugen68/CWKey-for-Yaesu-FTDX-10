@@ -97,7 +97,7 @@ namespace HfSunSdr.App
 
         /// <summary>«AGC F», «AGC M», «AGC S» o «AGC off».</summary>
         private string AgcLabel() => !_s.SdrAudioAgc ? "AGC off" : _s.SdrAudioAgcSpeed switch { 1 => "AGC F", 3 => "AGC S", _ => "AGC M" };
-        private readonly Slider _sdrVol = new() { Minimum = 0, Maximum = 100, Width = 70, MinHeight = 0, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, -6, 0, -6), VerticalAlignment = VerticalAlignment.Center };
+        private readonly Slider _sdrVol = new() { Minimum = 0, Maximum = 200, Width = 90, MinHeight = 0, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, -6, 0, -6), VerticalAlignment = VerticalAlignment.Center };
         private bool _sdrSync;
 
         /// <summary>La barra mostra i valori delle impostazioni (dopo ⚙ o il menu della riga).</summary>
@@ -432,6 +432,31 @@ namespace HfSunSdr.App
             _rx = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = Mono, FontSize = 15, Padding = new Thickness(6, 4), Foreground = Brushes.White };
             _rx.Inlines!.Add(_rxPending);
             _rx.Tapped += (_, _) => PickScpCall();
+            // clic destro: Copia (se c'è testo scelto) e «Cerca X su QRZ.com» per la parola sotto il mouse
+            _rx.AddHandler(PointerPressedEvent, (_, e) =>
+            {
+                if (!e.GetCurrentPoint(_rx).Properties.IsRightButtonPressed) return;
+                _rxRightWord = WordAt(e.GetPosition(_rx));
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            var rxMenu = new ContextMenu();
+            rxMenu.Opening += (_, e) =>
+            {
+                var items = new List<Control>();
+                string sel = _rx.SelectedText ?? "";
+                var copy = new MenuItem { Header = Lang.T("Copia", "Copy"), InputGesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.C, Avalonia.Input.KeyModifiers.Control), IsEnabled = sel.Length > 0 };
+                copy.Click += (_, _) => _rx.Copy();
+                items.Add(copy);
+                string w = _rxRightWord;
+                if (w.Length >= 3 && w.Any(char.IsAsciiDigit) && w.Any(char.IsAsciiLetter))
+                {
+                    var look = new MenuItem { Header = Lang.T($"Cerca {w} su QRZ.com", $"Lookup {w} on QRZ.com") };
+                    look.Click += (_, _) => LookupQrz(w);
+                    items.Add(look);
+                }
+                rxMenu.ItemsSource = items;
+            };
+            _rx.ContextFlyout = null;
+            _rx.ContextMenu = rxMenu;
             // doppio clic su una parola: se cty.dat la riconosce come nominativo va nella casella in basso (e a Log4OM)
             _rx.DoubleTapped += (_, _) => PickCall();
             ToolTip.SetTip(_rx, Lang.T("Doppio clic su un nominativo: se è valido (prefisso in cty.dat) va nella casella del nominativo e in Log4OM", "Double-click a callsign: if valid (prefix in cty.dat) it goes to the callsign box and to Log4OM", "Doble clic en un indicativo: si es válido (prefijo en cty.dat) va a la casilla del indicativo y a Log4OM", "Double-clic sur un indicatif : s'il est valide (préfixe dans cty.dat) il va dans la case de l'indicatif et dans Log4OM", "Двойной щелчок по позывному: если он верный (префикс есть в cty.dat), он идёт в поле позывного и в Log4OM", "Doppelklick auf ein Rufzeichen: wenn gültig (Präfix in cty.dat), kommt es ins Rufzeichenfeld und zu Log4OM"));
@@ -601,7 +626,7 @@ namespace HfSunSdr.App
                             }
                             items.Add(new MenuItem { Header = Lang.T($"Filtro SDR: {_s.SdrAudioWidth} Hz", $"SDR filter: {_s.SdrAudioWidth} Hz"), ItemsSource = filt });
                             var vols = new List<MenuItem>();
-                            foreach (int v in new[] { 20, 40, 60, 70, 80, 100 })
+                            foreach (int v in new[] { 20, 40, 70, 100, 130, 160, 200 })
                             {
                                 var mi = new MenuItem { Header = (_s.SdrAudioVolume == v ? "✓ " : "    ") + v + " %" };
                                 mi.Click += (_, _) => { _s.SdrAudioVolume = v; _s.Save(); SyncSdrBar(); };
@@ -1122,7 +1147,7 @@ namespace HfSunSdr.App
         private long _monHz, _monRadioHz;
         private string _monCall = "";
         private bool _monFromQsy, _monOfFollow;
-        private int _lastGaps, _lastDrops;
+        private int _lastGaps, _lastDrops, _lastSkipped;
 
         /// <summary>Si sente dall'SDR la stazione a <paramref name="hz"/> (al posto di quella di prima).</summary>
         private void StartMonitor(long hz, int id, string call, bool fromQsy, bool ofFollow)
@@ -1858,11 +1883,13 @@ namespace HfSunSdr.App
             if (_monHz != 0 && _ticks % 100 == 7)
             {
                 var (gaps, drops) = _engine.SdrAudioStats;
-                if (gaps != _lastGaps || drops != _lastDrops)
+                int skipped = _engine.SkimmerSkipped;
+                if (gaps != _lastGaps || drops != _lastDrops || skipped != _lastSkipped)
                 {
-                    Log(Lang.T($"Suono dall'SDR: {gaps - _lastGaps} buchi, {drops - _lastDrops} salti negli ultimi 10 s (skimmer {_engine.SkimmerLoad * 100:0} %)",
-                        $"Sound from the SDR: {gaps - _lastGaps} gaps, {drops - _lastDrops} skips in the last 10 s (skimmer {_engine.SkimmerLoad * 100:0} %)"));
-                    _lastGaps = gaps; _lastDrops = drops;
+                    string m = Lang.T($"Suono dall'SDR: {gaps - _lastGaps} buchi, {drops - _lastDrops} salti negli ultimi 10 s (skimmer {_engine.SkimmerLoad * 100:0} %, {skipped - _lastSkipped} blocchi saltati dallo skimmer)",
+                        $"Sound from the SDR: {gaps - _lastGaps} gaps, {drops - _lastDrops} skips in the last 10 s (skimmer {_engine.SkimmerLoad * 100:0} %, {skipped - _lastSkipped} blocks skipped by the skimmer)");
+                    Log(m); Engine.LogToFile(m);
+                    _lastGaps = gaps; _lastDrops = drops; _lastSkipped = skipped;
                 }
             }
             // dopo una QSY dallo skimmer il suono è della stazione della radio: girata la manopola, si spegne
@@ -2451,6 +2478,28 @@ namespace HfSunSdr.App
         }
 
         /// <summary>Apre la pagina del nominativo su QRZ.com nel browser.</summary>
+        private string _rxRightWord = "";
+
+        /// <summary>La parola della decodifica sotto il punto (lettere, cifre e «/»), maiuscola; vuota se non c'è.</summary>
+        private string WordAt(Point p)
+        {
+            try
+            {
+                var hit = _rx.TextLayout.HitTestPoint(new Point(p.X - _rx.Padding.Left, p.Y - _rx.Padding.Top));
+                string t = _rxShown;
+                int i = Math.Clamp(hit.TextPosition, 0, Math.Max(0, t.Length - 1));
+                if (t.Length == 0) return "";
+                static bool W(char c) => char.IsAsciiLetterOrDigit(c) || c == '/';
+                if (!W(t[i]) && i > 0 && W(t[i - 1])) i--;
+                if (!W(t[i])) return "";
+                int a = i, b = i;
+                while (a > 0 && W(t[a - 1])) a--;
+                while (b + 1 < t.Length && W(t[b + 1])) b++;
+                return t[a..(b + 1)].Trim('/').ToUpperInvariant();
+            }
+            catch (Exception) { return ""; }
+        }
+
         private void LookupQrz(string call)
         {
             call = (call ?? "").Trim().ToUpperInvariant();

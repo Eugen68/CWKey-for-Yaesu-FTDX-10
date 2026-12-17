@@ -271,7 +271,7 @@ namespace HfSunSdr.Settings
         public string SdrAudioDevice { get; set; } = "";
         /// <summary>Larghezza del filtro del suono dall'SDR (Hz): 250, 500 o 1000.</summary>
         public int SdrAudioWidth { get; set; } = 500;
-        /// <summary>Volume del suono dall'SDR (0–100).</summary>
+        /// <summary>Volume del suono dall'SDR (0–200 %).</summary>
         public int SdrAudioVolume { get; set; } = 70;
         /// <summary>AGC del suono dall'SDR (spento: il guadagno resta fermo).</summary>
         public bool SdrAudioAgc { get; set; } = true;

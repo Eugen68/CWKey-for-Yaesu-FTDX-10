@@ -559,6 +559,72 @@ namespace HfSunSdr.App
         private void OnIq(float[] iq, int pairs, int rate, long center)
         {
             if (_recWanted && WavPlayback == null) RecordIq(iq, pairs, rate, center);   // una riproduzione non si registra di nuovo
+            // il suono qui, sul thread dell'IQ: non aspetta mai lo skimmer
+            if (_sdrAudio is { } au && ListenHz > 0)
+            {
+                if (au.InRate != rate) _sdrAudio = au = new SdrAudio(rate, _audioRing) { PitchHz = au.PitchHz };
+                au.Tune(ListenHz, center, Settings.SkimmerMirror);
+                au.WidthHz = Settings.SdrAudioWidth;
+                au.Volume = Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0;
+                au.Agc = Settings.SdrAudioAgc;
+                au.AgcDecaySeconds = Settings.SdrAudioAgcSeconds;
+                au.PitchHz = SdrAudioPitch;
+                au.Process(iq, pairs);
+            }
+            if (!SkimmerOn) return;
+            EnqueueSkimmer(iq, pairs, rate, center);
+        }
+
+        // lo skimmer lavora su un thread suo: se resta indietro (DeepCW, PC carico) salta dei blocchi, ma il suono e l'SDR no
+        private readonly ConcurrentQueue<(float[] Iq, int Pairs, int Rate, long Center)> _skQueue = new();
+        private readonly AutoResetEvent _skWake = new(false);
+        private Thread? _skThread;
+        private long _skQueuedPairs;
+        private volatile bool _skStop;
+        private bool _skErrorLogged;
+        /// <summary>Blocchi di IQ che lo skimmer ha saltato perché era più di 2 s indietro.</summary>
+        public int SkimmerSkipped;
+
+        private void EnqueueSkimmer(float[] iq, int pairs, int rate, long center)
+        {
+            if (Interlocked.Read(ref _skQueuedPairs) > rate * 2L) { Interlocked.Increment(ref SkimmerSkipped); return; }
+            var copy = System.Buffers.ArrayPool<float>.Shared.Rent(2 * pairs);
+            Array.Copy(iq, copy, 2 * pairs);
+            Interlocked.Add(ref _skQueuedPairs, pairs);
+            _skQueue.Enqueue((copy, pairs, rate, center));
+            if (_skThread == null)
+                lock (_skQueue)
+                    if (_skThread == null)
+                    {
+                        _skThread = new Thread(SkimmerLoop) { IsBackground = true, Name = "Skimmer", Priority = ThreadPriority.BelowNormal };
+                        _skThread.Start();
+                    }
+            _skWake.Set();
+        }
+
+        private void SkimmerLoop()
+        {
+            while (!_skStop)
+            {
+                _skWake.WaitOne(200);
+                while (!_skStop && _skQueue.TryDequeue(out var b))
+                {
+                    try { SkimmerStep(b.Iq, b.Pairs, b.Rate, b.Center); }
+                    catch (Exception ex)
+                    {
+                        if (!_skErrorLogged) { _skErrorLogged = true; LogToFile("Skimmer: " + ex); }
+                    }
+                    finally
+                    {
+                        Interlocked.Add(ref _skQueuedPairs, -b.Pairs);
+                        System.Buffers.ArrayPool<float>.Shared.Return(b.Iq);
+                    }
+                }
+            }
+        }
+
+        private void SkimmerStep(float[] iq, int pairs, int rate, long center)
+        {
             if (!SkimmerOn) return;
             var sk = Skimmer;
             if (sk == null || sk.SampleRate != rate)
@@ -574,18 +640,6 @@ namespace HfSunSdr.App
                 Skimmer = sk;
             }
             if (sk.CenterHz != center) { sk.Clear(); sk.SetCenter(center); }
-            // il suono prima dello skimmer: arriva alla scheda audio senza aspettare FFT e DeepCW
-            if (_sdrAudio is { } au && ListenHz > 0)
-            {
-                if (au.InRate != rate) _sdrAudio = au = new SdrAudio(rate, _audioRing) { PitchHz = au.PitchHz };
-                au.Tune(ListenHz, center, sk.Mirror);
-                au.WidthHz = Settings.SdrAudioWidth;
-                au.Volume = Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 100) / 100.0;
-                au.Agc = Settings.SdrAudioAgc;
-                au.AgcDecaySeconds = Settings.SdrAudioAgcSeconds;
-                au.PitchHz = SdrAudioPitch;
-                au.Process(iq, pairs);
-            }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             sk.Process(iq, pairs);
             _skBusy += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds;
@@ -594,8 +648,8 @@ namespace HfSunSdr.App
         }
 
         private SdrAudio? _sdrAudio;
-        // scorta di 0,15 s (l'IQ arriva a blocchi), al massimo 0,5 s di ritardo
-        private readonly AudioRing _audioRing = new(SdrAudio.OutRate, 0.5, 0.15);
+        // scorta di 0,15 s (l'IQ arriva a blocchi); dopo una raffica si recupera piano, si salta solo oltre 1,5 s
+        private readonly AudioRing _audioRing = new(SdrAudio.OutRate, 1.5, 0.15);
         /// <summary>Buchi e salti del suono dall'SDR da quando è partito il programma (per capire le pocniture).</summary>
         public (int Gaps, int Drops) SdrAudioStats => (_audioRing.Underruns, _audioRing.Drops);
         private SoundOut? _soundOut;
@@ -762,6 +816,7 @@ namespace HfSunSdr.App
             PowerEvents.Suspending -= OnSuspending;
             PowerEvents.Resumed -= OnResumed;
             StopSdrAudio();
+            _skStop = true; _skWake.Set();
             // la registrazione IQ si chiude subito, con l'intestazione giusta, prima che il programma esca
             _recWanted = false;
             try { Interlocked.Exchange(ref _rec, null)?.Dispose(); } catch { }

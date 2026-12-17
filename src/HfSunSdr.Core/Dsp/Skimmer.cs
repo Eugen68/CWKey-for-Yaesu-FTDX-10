@@ -156,6 +156,7 @@ namespace HfSunSdr.Dsp
         /// <summary>Stazioni in pausa adesso.</summary>
         public int PausedCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.Paused) c++; return c; } } }
         private SkimmerChannel[] _deepSnap = Array.Empty<SkimmerChannel>();
+        private static readonly System.Threading.Tasks.ParallelOptions DeepParallel = new() { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
         private float[] _iqCopy = Array.Empty<float>();
 
         private readonly Fft _fft;
@@ -236,7 +237,8 @@ namespace HfSunSdr.Dsp
                 if (_histReset) { _histReset = false; _histFill = 0; _histPos = 0; }
                 if (history) SnapshotHistory();
                 var hist = _histChunk; int histPairs = history ? _histFill : 0;
-                System.Threading.Tasks.Parallel.ForEach(snap, ch => FeedDeep(ch, buf, pairs, hist, histPairs));
+                // un core resta libero: l'IQ dell'SDR, il suono e la finestra non devono aspettare DeepCW
+                System.Threading.Tasks.Parallel.ForEach(snap, DeepParallel, ch => FeedDeep(ch, buf, pairs, hist, histPairs));
             }
             AddHistory(iq, pairs);
         }

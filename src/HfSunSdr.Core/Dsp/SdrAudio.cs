@@ -57,7 +57,7 @@ namespace HfSunSdr.Dsp
         public bool Agc { get; set; } = true;
         /// <summary>Quanto ci mette l'AGC a risalire dopo un segnale forte (secondi): 0,25 veloce, 1 medio, 3 lento.</summary>
         public double AgcDecaySeconds { get; set; } = 1;
-        /// <summary>Volume da 0 a 1 (dopo l'AGC).</summary>
+        /// <summary>Volume da 0 a 2 (dopo l'AGC; sopra 1 più forte, il picco resta entro ±1).</summary>
         public double Volume { get; set; } = 0.7;
         /// <summary>Dove va l'audio (48 kHz, mono).</summary>
         public AudioRing Output { get; }
@@ -65,7 +65,7 @@ namespace HfSunSdr.Dsp
         public SdrAudio(int inRate, AudioRing? output = null)
         {
             InRate = inRate;
-            Output = output ?? new AudioRing(OutRate, 0.3);
+            Output = output ?? new AudioRing(OutRate, 0.3, catchUp: false);
             _dec = Math.Max(1, (int)Math.Round(inRate / MidTarget));
             _mid = (double)inRate / _dec;
             // passa basso a 3 kHz: tutto quello che resta dopo la decimazione è entro ±6 kHz
@@ -116,7 +116,7 @@ namespace HfSunSdr.Dsp
             if (_out.Length < need) _out = new float[need * 2];
             double pitchStep = 2 * Math.PI * PitchHz / OutRate;
             double step = _mid / OutRate;
-            double vol = Math.Clamp(Volume, 0, 1);
+            double vol = Math.Clamp(Volume, 0, 2);
             for (int p = 0; p < pairs; p++)
             {
                 double x = iq[2 * p], y = iq[2 * p + 1];
@@ -183,14 +183,21 @@ namespace HfSunSdr.Dsp
         private readonly float[] _buf;
         private readonly int _max, _prefill;
         private int _read, _count, _fadeIn;
-        private bool _playing;
+        private bool _playing, _catchUp;
+        private double _frac;
+        private readonly int _high, _low;
+        private readonly bool _canCatchUp;
         private readonly object _lock = new();
 
-        public AudioRing(int rate, double maxSeconds, double prefillSeconds = 0.12)
+        public AudioRing(int rate, double maxSeconds, double prefillSeconds = 0.12, bool catchUp = true)
         {
+            _canCatchUp = catchUp;
             _buf = new float[rate * 2];
             _max = Math.Max(1, (int)(rate * maxSeconds));
             _prefill = Math.Clamp((int)(rate * prefillSeconds), 0, _max / 2);
+            // dopo una raffica la coda si svuota piano suonando il 2 % più veloce (12 Hz su 600, non si sente), non saltando
+            _high = Math.Min(_max - 1, _prefill * 2);
+            _low = Math.Max(1, _prefill * 4 / 3);
         }
 
         /// <summary>Campioni in attesa.</summary>
@@ -237,15 +244,18 @@ namespace HfSunSdr.Dsp
                     if (_count < Math.Max(1, _prefill)) { dest.Clear(); return 0; }
                     _playing = true; _fadeIn = Fade;
                 }
-                int n = Math.Min(dest.Length, _count);
-                for (int i = 0; i < n; i++)
+                if (_canCatchUp && _count > _high) _catchUp = true; else if (_count < _low) _catchUp = false;
+                double speed = _catchUp ? 1.02 : 1.0;
+                int n = 0;
+                while (n < dest.Length && _count > 0)
                 {
-                    float v = _buf[_read];
+                    float a = _buf[_read], b = _count > 1 ? _buf[(_read + 1) % _buf.Length] : a;
+                    float v = a + (b - a) * (float)_frac;
                     if (_fadeIn > 0) { v *= 1 - _fadeIn / (float)Fade; _fadeIn--; }
-                    dest[i] = v;
-                    _read = (_read + 1) % _buf.Length;
+                    dest[n++] = v;
+                    _frac += speed;
+                    while (_frac >= 1 && _count > 0) { _frac -= 1; _read = (_read + 1) % _buf.Length; _count--; }
                 }
-                _count -= n;
                 if (n < dest.Length)
                 {
                     // buco: gli ultimi campioni sfumano a zero, poi silenzio finché non c'è di nuovo scorta
@@ -259,6 +269,6 @@ namespace HfSunSdr.Dsp
             }
         }
 
-        public void Clear() { lock (_lock) { _read = 0; _count = 0; _playing = false; } }
+        public void Clear() { lock (_lock) { _read = 0; _count = 0; _playing = false; _catchUp = false; _frac = 0; } }
     }
 }
