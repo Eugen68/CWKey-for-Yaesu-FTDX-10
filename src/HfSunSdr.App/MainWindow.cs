@@ -28,6 +28,8 @@ namespace HfSunSdr.App
     public sealed class SkimmerRow : INotifyPropertyChanged
     {
         public int Id { get; init; }
+        /// <summary>Con quali filtri la riga è entrata nell'elenco (cambiandoli si rivaluta una volta).</summary>
+        public int FilterEpoch { get; set; }
         public long FrequencyHz { get; set; }
         private string _freq = "", _call = "", _wpm = "", _text = "", _m1 = "", _m2 = "";
         /// <summary>«▶1» se qui è stato decodificato l'ultimo 599.</summary>
@@ -204,6 +206,9 @@ namespace HfSunSdr.App
         private int _sentWpm = -1;
         private DateTime _qsoStart = DateTime.UtcNow;
         private DateTime _callSentAt = DateTime.MaxValue, _statusAt = DateTime.MinValue;
+        /// <summary>Nominativo mandato alla finestra di Log4OM (Remote control) e quando mandare il prossimo.</summary>
+        private DateTime _l4CallAt = DateTime.MaxValue;
+        private string _l4CallSent = "";
         private string? _lastStatusCall;
         private long _lastStatusHz;
 
@@ -557,16 +562,16 @@ namespace HfSunSdr.App
             skBar.Children.Add(_iqRec);
             _onlyNew = new ToggleButton { Content = "New only", IsChecked = s.SkimOnlyNew, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_onlyNew, Lang.T("Mostra solo i nominativi mai collegati e quelli collegati su un'altra banda (niente doppi), secondo il tuo log", "Shows only callsigns never worked and those worked on another band (no dupes), from your log", "Muestra solo los indicativos nunca trabajados y los trabajados en otra banda (sin duplicados), según tu log", "N'affiche que les indicatifs jamais contactés et ceux contactés sur une autre bande (sans doublons), d'après votre log", "Показывает только ещё не сработанные позывные и сработанные на другом диапазоне (без повторов), по вашему журналу", "Zeigt nur nie gearbeitete Rufzeichen und auf anderem Band gearbeitete (keine Dupes), laut deinem Log"));
-            _onlyNew.Click += (_, _) => { _s.SkimOnlyNew = _onlyNew.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            _onlyNew.Click += (_, _) => { _s.SkimOnlyNew = _onlyNew.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             _onlyCq = new ToggleButton { Content = "CQ only", IsChecked = s.SkimOnlyCq, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_onlyCq, Lang.T("Mostra solo le stazioni che chiamano CQ (o TEST)", "Shows only stations calling CQ (or TEST)", "Muestra solo las estaciones que llaman CQ (o TEST)", "N'affiche que les stations qui appellent CQ (ou TEST)", "Показывает только станции, дающие CQ (или TEST)", "Zeigt nur Stationen, die CQ (oder TEST) rufen"));
-            _onlyCq.Click += (_, _) => { _s.SkimOnlyCq = _onlyCq.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            _onlyCq.Click += (_, _) => { _s.SkimOnlyCq = _onlyCq.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             _only599 = new ToggleButton { Content = "599 only", IsChecked = s.SkimOnly599, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_only599, Lang.T("Mostra solo le stazioni che danno un rapporto RST: 599, 5NN, 579, 57N, 559, 449… (insieme a «CQ only»: chi chiama CQ o dà il rapporto)", "Shows only stations giving an RST report: 599, 5NN, 579, 57N, 559, 449… (together with \"CQ only\": those calling CQ or giving the report)", "Muestra solo las estaciones que dan un reporte RST: 599, 5NN, 579, 57N, 559, 449… (junto con «CQ only»: las que llaman CQ o dan el reporte)", "N'affiche que les stations qui donnent un report RST : 599, 5NN, 579, 57N, 559, 449… (avec « CQ only » : celles qui appellent CQ ou donnent le report)", "Показывает только станции, дающие рапорт RST: 599, 5NN, 579, 57N, 559, 449… (вместе с «CQ only»: дающие CQ или рапорт)", "Zeigt nur Stationen, die einen RST-Rapport geben: 599, 5NN, 579, 57N, 559, 449… (zusammen mit „CQ only“: CQ-Rufer oder Rapport)"));
-            _only599.Click += (_, _) => { _s.SkimOnly599 = _only599.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            _only599.Click += (_, _) => { _s.SkimOnly599 = _only599.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             _onlyCalls = new ToggleButton { Content = "Trust", IsChecked = s.SkimTrust, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
             ToolTip.SetTip(_onlyCalls, Lang.T("Trust: mostra solo le righe decodificate bene (nominativo affidabile, oppure testo leggibile secondo la sicurezza di DeepCW e le parole sensate). Spento: si vedono tutte", "Trust: shows only well decoded rows (trusted callsign, or readable text by DeepCW confidence and sensible words). Off: all rows are shown", "Trust: muestra solo las filas bien decodificadas (indicativo fiable, o texto legible según la seguridad de DeepCW y las palabras con sentido). Apagado: se ven todas", "Trust : n'affiche que les lignes bien décodées (indicatif fiable, ou texte lisible selon la confiance de DeepCW et les mots sensés). Éteint : toutes les lignes s'affichent", "Trust: показывает только хорошо декодированные строки (надёжный позывной или читаемый текст по уверенности DeepCW и осмысленным словам). Выкл.: видны все", "Trust: zeigt nur gut dekodierte Zeilen (verlässliches Rufzeichen oder lesbarer Text nach DeepCW-Sicherheit und sinnvollen Wörtern). Aus: alle Zeilen sichtbar"));
-            _onlyCalls.Click += (_, _) => { _s.SkimTrust = _onlyCalls.IsChecked == true; _dirty = true; UpdateSkimmer(); };
+            _onlyCalls.Click += (_, _) => { _s.SkimTrust = _onlyCalls.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             DockPanel.SetDock(_onlyCalls, Dock.Right);
             DockPanel.SetDock(_onlyNew, Dock.Right);
             DockPanel.SetDock(_onlyCq, Dock.Right);
@@ -709,6 +714,7 @@ namespace HfSunSdr.App
                 if (fresh) _qsoStart = DateTime.UtcNow;
                 _s.Call = c;
                 _callSentAt = DateTime.UtcNow.AddMilliseconds(400);   // a Log4OM appena si smette di scrivere
+                _l4CallAt = _callSentAt;
                 UpdateCallHint();
             };
             _call.KeyDown += (_, e) => { if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && _s.ContestMode) { ContestEnter(); e.Handled = true; } };
@@ -810,6 +816,8 @@ namespace HfSunSdr.App
         private readonly TextBlock _skimInfo;
         private ToggleButton? _skimOn;
         private ToggleButton? _iqRec;
+        /// <summary>Cresce quando cambia un filtro dell'elenco: le righe già mostrate si rivalutano una volta.</summary>
+        private int _skimFilterEpoch;
         private string _recTip = "";
         private bool _recTipWav;
 
@@ -1191,11 +1199,38 @@ namespace HfSunSdr.App
         /// </summary>
         private void RenderRx()
         {
-            string text = _rxText.ToString();
-            _rxShown = text;
+            string raw = _rxText.ToString();
+            var shown = new StringBuilder(raw.Length);
             _scpHits.Clear();
             var inl = _rx.Inlines!;
             inl.Clear();
+            // i tratti trasmessi (tra TxStart e TxEnd) in rosso, il resto con i nominativi del database in arancione
+            int i0 = 0;
+            while (i0 < raw.Length)
+            {
+                if (raw[i0] == TxStart)
+                {
+                    int e = raw.IndexOf(TxEnd, i0 + 1);
+                    if (e < 0) e = raw.Length;
+                    string seg = raw[(i0 + 1)..e];
+                    if (seg.Length > 0) { inl.Add(new Avalonia.Controls.Documents.Run(seg) { Foreground = TxBrush }); shown.Append(seg); }
+                    i0 = e + 1;
+                    continue;
+                }
+                int next = raw.IndexOf(TxStart, i0);
+                if (next < 0) next = raw.Length;
+                RenderRxPart(raw[i0..next].Replace(TxEnd.ToString(), ""), shown, inl);
+                i0 = next;
+            }
+            _rxShown = shown.ToString();
+            inl.Add(_rxPending);
+        }
+
+        /// <summary>Un tratto ricevuto: i nominativi del database in arancione (posizioni in <paramref name="shown"/>).</summary>
+        private void RenderRxPart(string text, StringBuilder shown, Avalonia.Controls.Documents.InlineCollection inl)
+        {
+            int at = shown.Length;
+            shown.Append(text);
             var db = _engine.Calls;
             int last = 0;
             if (db != null)
@@ -1211,12 +1246,35 @@ namespace HfSunSdr.App
                     if (w.Length < 3 || !w.Any(char.IsAsciiDigit) || !w.Any(char.IsAsciiLetter) || !db.Contains(w)) continue;
                     if (s > last) inl.Add(new Avalonia.Controls.Documents.Run(text[last..s]));
                     inl.Add(new Avalonia.Controls.Documents.Run(text[s..i]) { Foreground = ScpBrush, FontWeight = FontWeight.Bold });
-                    _scpHits.Add((s, i, w));
+                    _scpHits.Add((at + s, at + i, w));
                     last = i;
                 }
             }
             if (last < text.Length) inl.Add(new Avalonia.Controls.Documents.Run(text[last..]));
-            inl.Add(_rxPending);
+        }
+
+        // il testo trasmesso nella finestra di decodifica: segnato con due caratteri di controllo che non si vedono
+        private const char TxStart = '\u0001', TxEnd = '\u0002';
+        private static readonly IBrush TxBrush = new SolidColorBrush(Color.FromRgb(255, 80, 80));
+        private bool _txOpen;
+        private DateTime _txLastEcho;
+        private readonly StringBuilder _rxHeld = new();
+        /// <summary>Dopo tanto senza caratteri trasmessi, il tratto TX si chiude (e arriva il testo ricevuto nel frattempo).</summary>
+        private static readonly TimeSpan TxCloseAfter = TimeSpan.FromSeconds(1.5);
+
+        /// <summary>Il testo ricevuto senza i tratti trasmessi (per cercare il nominativo della stazione).</summary>
+        private static string RxOnly(string s)
+        {
+            if (s.IndexOf(TxStart) < 0 && s.IndexOf(TxEnd) < 0) return s;
+            var b = new StringBuilder(s.Length);
+            bool tx = false;
+            foreach (char c in s)
+            {
+                if (c == TxStart) tx = true;
+                else if (c == TxEnd) tx = false;
+                else if (!tx) b.Append(c);
+            }
+            return b.ToString();
         }
 
         /// <summary>Clic su un nominativo arancione (del database): si copia solo quello nella casella del nominativo.</summary>
@@ -1429,8 +1487,16 @@ namespace HfSunSdr.App
         /// </summary>
         private async void SendLogStatus()
         {
-            if (!_s.LogUdpOn || _s.LogFormat == 2) return;
             var now = DateTime.UtcNow;
+            // il nominativo nella finestra di Log4OM (Remote control): appena si smette di scrivere, e a ogni QSY dallo skimmer
+            if (_s.Log4OmCallOn && now >= _l4CallAt && _s.Call != _l4CallSent)
+            {
+                _l4CallAt = DateTime.MaxValue;
+                _l4CallSent = _s.Call;
+                try { await HfSunSdr.Logging.Log4OmRemote.SendCallsignAsync(_s.LogUdpHost, _s.Log4OmCallPort, _s.Call); }
+                catch (Exception ex) { Log(Lang.T("Nominativo a Log4OM: ", "Callsign to Log4OM: ") + ex.Message); }
+            }
+            if (!_s.LogUdpOn || _s.LogFormat == 2) return;
             long hz = _engine.Tci?.Ready == true ? _engine.Tci.FreqA : 0;
             bool callDue = now >= _callSentAt;
             bool changed = _lastStatusCall != _s.Call && callDue || Math.Abs(hz - _lastStatusHz) >= 100;
@@ -1444,7 +1510,7 @@ namespace HfSunSdr.App
 
         private void ClearDecode()
         {
-            _rxText.Clear(); _rxPending.Text = ""; RenderRx(); _wf.ClearChars();
+            _rxText.Clear(); _rxHeld.Clear(); _txOpen = false; _rxPending.Text = ""; RenderRx(); _wf.ClearChars();
             if (_engine.Receiver.Deep is { } d) _engine.MainFromFrame = HfSunSdr.Morse.CallReader.LastFrame(d) + 1;
         }
 
@@ -1466,7 +1532,33 @@ namespace HfSunSdr.App
             if (any && _decodePanel.IsVisible) _wf.InvalidateVisual();
 
             bool txt = false;
-            while (_engine.RxText.TryDequeue(out var t)) { _rxText.Append(t); txt = true; }
+            // mentre si trasmette il testo ricevuto aspetta: la riga [TX …] resta intera
+            while (_engine.RxText.TryDequeue(out var t)) { if (_txOpen) _rxHeld.Append(t); else _rxText.Append(t); txt = !_txOpen || txt; }
+            var now = DateTime.UtcNow;
+            bool echoNew = false;
+            var echoChars = new StringBuilder();
+            while (_engine.TxEcho.TryDequeue(out var c)) { echoChars.Append(c); echoNew = true; }
+            if (echoNew)
+            {
+                if (!_txOpen)
+                {
+                    if (_rxText.Length > 0 && _rxText[^1] != '\n') _rxText.Append('\n');
+                    _rxText.Append(TxStart).Append($"[TX - {DateTime.Now:HH:mm:ss}] - ");
+                    _txOpen = true;
+                }
+                _rxText.Append(echoChars);
+                _txLastEcho = now;
+                txt = true;
+            }
+            else if (_txOpen && now - _txLastEcho > TxCloseAfter)
+            {
+                while (_rxText.Length > 0 && _rxText[^1] == ' ') _rxText.Length--;
+                _rxText.Append(TxEnd).Append('\n');
+                _txOpen = false;
+                _rxText.Append(_rxHeld.ToString().TrimStart());
+                _rxHeld.Clear();
+                txt = true;
+            }
             if (txt)
             {
                 if (_rxText.Length > 6000) _rxText.Remove(0, _rxText.Length - 5000);
@@ -1482,8 +1574,8 @@ namespace HfSunSdr.App
             }
             if (!_engine.DeepActive && _rxPending.Text?.Length > 0) _rxPending.Text = "";
             if (txt) _rxScroll.ScrollToEnd();
-            bool echo = false;
-            while (_engine.TxEcho.TryDequeue(out var c)) { _echoText.Append(c); echo = true; }
+            bool echo = echoNew;
+            if (echoNew) _echoText.Append(echoChars);
             if (echo)
             {
                 if (_echoText.Length > 200) _echoText.Remove(0, _echoText.Length - 200);
@@ -1806,7 +1898,7 @@ namespace HfSunSdr.App
             }
             // il decodificatore principale: l'ultimo nominativo nel testo recente, sul segnale che sta seguendo
             int n = Math.Min(_rxText.Length, 160);
-            if (n > 0 && AppSettings.InSunKey(_s.SpotsWhere) && _engine.MainCall(_rxText.ToString(_rxText.Length - n, n)) is { } mine
+            if (n > 0 && AppSettings.InSunKey(_s.SpotsWhere) && _engine.MainCall(RxOnly(_rxText.ToString(_rxText.Length - n, n))) is { } mine
                 && !_wf.Labels.Any(l => !l.cluster && l.call == mine))
                 _wf.Labels.Add((_engine.Receiver.DecodeHz, mine, false));
             if (_decodePanel.IsVisible) _wf.InvalidateVisual();
@@ -1827,22 +1919,25 @@ namespace HfSunSdr.App
                 string text0 = c.Text;
                 string? call0 = _engine.CallOf(c, text0.Trim());
                 if (call0 != null) stationCalls[c.Id] = call0;
-                // righe di solo rumore («I EI EEE EE IE»): non si mostrano
+                // righe di solo rumore («I EI EEE EE IE») e «Trust»: si decide all'ingresso. Una riga già mostrata resta
+                // finché il segnale c'è (in pausa diventa grigia): il punteggio guarda gli ultimi caratteri e, con la
+                // parola che sta arrivando a metà, la riga spariva e tornava mentre la stazione trasmetteva
+                bool shown = _rowById.TryGetValue(c.Id, out var had) && had.FilterEpoch == _skimFilterEpoch;
+                if (HfSunSdr.Dsp.SkimmerRowFilter.HideReason(c, text0.Trim(), call0, _engine.Calls, _s.SkimTrust, shown) is { } why)
                 {
-                    string tail = (text0.Length > 60 ? text0[^60..] : text0);
-                    if (call0 != null) tail = tail.Replace(call0, " ");
-                    if (HfSunSdr.Morse.NoiseText.IsNoise(tail, call0 != null)) { stationCalls.Remove(c.Id); continue; }
+                    if (why == "noise") stationCalls.Remove(c.Id);
+                    continue;
                 }
-                bool isCq = IsCq(text0);
-                // filtri «solo CQ» e «solo nuovi» (i doppi su questa banda spariscono)
-                // «CQ only» e «599 only»: con tutti e due accesi basta l'uno o l'altro
-                if ((_s.SkimOnlyCq || _s.SkimOnly599) && !((_s.SkimOnlyCq && isCq) || (_s.SkimOnly599 && Is599Text(text0)))) continue;
-                if (_s.SkimTrust && HfSunSdr.Morse.DecodeQuality.Score(text0, c.DeepStream, _engine.Calls) < (call0 != null ? HfSunSdr.Morse.DecodeQuality.CallThreshold : HfSunSdr.Morse.DecodeQuality.Threshold)) continue;   // «Trust»: solo righe decodificate bene (con un nominativo basta meno)
+                // «CQ only» e «599 only» (con tutti e due accesi basta l'uno o l'altro): anche questi solo all'ingresso,
+                // la stazione che ha chiamato CQ resta mentre fa il QSO
+                if (!shown && (_s.SkimOnlyCq || _s.SkimOnly599) && !((_s.SkimOnlyCq && IsCq(text0)) || (_s.SkimOnly599 && Is599Text(text0)))) continue;
+                // «solo nuovi»: i doppi su questa banda spariscono (anche dopo, appena la stazione è nel log)
                 if (_s.SkimOnlyNew && (call0 == null || _worked.Status(call0, band) == HfSunSdr.Logging.WorkedStatus.Dupe)) continue;
                 seen.Add(c.Id);
+                if (_rowById.TryGetValue(c.Id, out var again)) again.FilterEpoch = _skimFilterEpoch;
                 if (!_rowById.TryGetValue(c.Id, out var r))
                 {
-                    r = new SkimmerRow { Id = c.Id };
+                    r = new SkimmerRow { Id = c.Id, FilterEpoch = _skimFilterEpoch };
                     _rowById[c.Id] = r;
                     int pos = 0;
                     while (pos < _rows.Count && _rows[pos].FrequencyHz < c.FrequencyHz) pos++;

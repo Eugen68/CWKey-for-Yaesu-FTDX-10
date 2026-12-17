@@ -194,7 +194,32 @@ namespace HfSunSdr.Cli
             var buf = new float[2 * 960];
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int n;
-            while ((n = r.Read(buf, 960)) > 0) sk.Process(buf, n);
+            // --trace: ogni mezzo secondo, come la finestra decide le righe (filtri senza memoria), e i cambi
+            bool trace = o.ContainsKey("trace");
+            if (trace)
+            {
+                sk.ChannelAdded += c => Console.WriteLine($"  + #{c.Id} {c.FrequencyHz / 1000.0:0.00}");
+                sk.ChannelRemoved += c => Console.WriteLine($"  - #{c.Id} {c.FrequencyHz / 1000.0:0.00} ({c.CharCount} car.)");
+            }
+            var last = new Dictionary<int, string>();
+            long pairs = 0, nextTrace = r.SampleRate / 2;
+            while ((n = r.Read(buf, 960)) > 0)
+            {
+                sk.Process(buf, n);
+                pairs += n;
+                if (!trace || pairs < nextTrace) continue;
+                nextTrace += r.SampleRate / 2;
+                foreach (var c in sk.Channels)
+                {
+                    string text = c.Text.Trim();
+                    string? call = (c.DeepStream is { } d ? CallReader.Read(d, db)?.Call : null) ?? Callsign.Find(text, db);
+                    string state = (SkimmerRowFilter.HideReason(c, text, call, db, trust: true, shown: false) ?? "SHOWN") + (c.Paused ? " paused" : "");
+                    if (last.TryGetValue(c.Id, out var was) && was == state) continue;
+                    last[c.Id] = state;
+                    if (c.CharCount < 3 && was == null) continue;
+                    Console.WriteLine($"{pairs / (double)r.SampleRate,6:0.0}s #{c.Id} {c.FrequencyHz / 1000.0:0.00} {call,-9} {state,-14} q={DecodeQuality.Score(text, c.DeepStream, db):0} …{(text.Length > 50 ? text[^50..] : text)}");
+                }
+            }
             Console.WriteLine($"Calcolo: {sw.Elapsed.TotalSeconds:0.0} s per {r.Pairs / (double)r.SampleRate:0} s di IQ");
             foreach (var c in sk.Channels.Where(c => c.CharCount >= 3))
             {

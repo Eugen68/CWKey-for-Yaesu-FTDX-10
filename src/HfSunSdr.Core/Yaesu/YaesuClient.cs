@@ -738,7 +738,7 @@ namespace HfSunSdr.Yaesu
                     key.SetKey(step.Down);
                     at += step.Units * unit;
                     WaitUntil(sw, at);
-                    if (step.Echo != null && step.Echo != " ") { try { CwMonitor?.Invoke(step.Echo); } catch { } }
+                    if (step.Echo != null) { try { CwMonitor?.Invoke(step.Echo); } catch { } }   // anche lo spazio: l'eco ha le parole separate
                 }
             }
             catch (Exception ex) { Write(Lang.T($"Manipolazione interrotta: {ex.Message}", $"Keying stopped: {ex.Message}")); }
@@ -763,7 +763,7 @@ namespace HfSunSdr.Yaesu
                 at += step.Units * unit;
                 if (step.Echo == null) continue;
                 WaitUntil(sw, at);
-                if (step.Echo != " ") { try { CwMonitor?.Invoke(step.Echo); } catch { } }
+                try { CwMonitor?.Invoke(step.Echo); } catch { }   // anche lo spazio: l'eco ha le parole separate
             }
             WaitUntil(sw, at);
         }

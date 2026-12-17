@@ -262,7 +262,7 @@ namespace HfSunSdr.Tests
             Assert.True(empty.Wait(5000));
             Assert.True(radio.Has("KM1TU 5NN =}"));
             Assert.True(radio.Has("KY6"));
-            lock (echo) Assert.Equal("TU5NNBT", echo.ToString());
+            lock (echo) Assert.Equal("TU 5NN BT", echo.ToString());
         }
 
         [Fact]

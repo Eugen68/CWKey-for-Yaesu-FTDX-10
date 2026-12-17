@@ -225,6 +225,9 @@ namespace HfSunSdr.Settings
         public int LogFormat { get; set; }
         public string LogUdpHost { get; set; } = "127.0.0.1";
         public int LogUdpPort { get; set; } = 2237;
+        /// <summary>Il nominativo anche nella finestra di Log4OM (Remote control, stesso indirizzo di <see cref="LogUdpHost"/>).</summary>
+        public bool Log4OmCallOn { get; set; } = true;
+        public int Log4OmCallPort { get; set; } = HfSunSdr.Logging.Log4OmRemote.DefaultPort;
         /// <summary>Log QSO: file .adi a cui si aggiungono i QSO; vuoto = Documenti\SunKey\sunkey.adi.</summary>
         public string LogFile { get; set; } = "";
         // ---- aspetto del testo (⚙ › Aspetto)
