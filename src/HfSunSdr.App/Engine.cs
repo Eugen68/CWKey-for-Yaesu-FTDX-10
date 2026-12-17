@@ -225,12 +225,12 @@ namespace HfSunSdr.App
             Receiver = new CwReceiver(s.PitchHz, s.FilterHz, Model) { AutoTrack = s.AutoTrack, UseDeep = s.UseDeep };
             Receiver.Decoder.ThresholdFactor = s.Threshold;
             Receiver.Decoder.FixedWpm = s.FixedRxWpm;
-            Receiver.Decoder.Text += t => { if (!DeepActive) RxText.Enqueue(t); };
+            Receiver.Decoder.Text += t => { if (!DeepActive && ListenId == 0) RxText.Enqueue(t); };
             if (Receiver.Deep is { } deep)
             {
-                deep.Text += t => { if (DeepActive) RxText.Enqueue(t); };
-                deep.CharsDecoded += l => DeepChars.Enqueue(l);
-                deep.PendingChanged += (t, l) => { if (DeepActive) Pending = (t, l); };
+                deep.Text += t => { if (DeepActive && ListenId == 0) RxText.Enqueue(t); };
+                deep.CharsDecoded += l => { if (ListenId == 0) DeepChars.Enqueue(l); };
+                deep.PendingChanged += (t, l) => { if (DeepActive && ListenId == 0) Pending = (t, l); };
             }
             Receiver.SpectrumRow += (r, t) => { if (Rows.Count < 128) Rows.Enqueue(((float[])r.Clone(), t)); };
             if (ModelError != null) LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} DeepCW non disponibile ({ModelError}): uso il decodificatore classico", $"{DateTime.Now:HH:mm:ss} DeepCW not available ({ModelError}): using the classic decoder", $"{DateTime.Now:HH:mm:ss} DeepCW no disponible ({ModelError}): uso el decodificador clásico", $"{DateTime.Now:HH:mm:ss} DeepCW non disponible ({ModelError}) : j'utilise le décodeur classique", $"{DateTime.Now:HH:mm:ss} DeepCW недоступен ({ModelError}): использую классический декодер", $"{DateTime.Now:HH:mm:ss} DeepCW nicht verfügbar ({ModelError}): nutze den klassischen Decoder"));
@@ -566,12 +566,51 @@ namespace HfSunSdr.App
                 sk = new Skimmer(rate) { CenterHz = center, DetectDb = Settings.SkimmerDetectDb, DropAfterSeconds = Math.Clamp(Settings.SkimmerKeepSeconds, 10, 300), Mirror = Settings.SkimmerMirror, DeepModel = Settings.UseDeep ? Model : null, MaxDeepChannels = Settings.SkimmerDeepChannels };
                 // IC-7610: l'IQ ridotto da 1,92 MHz cala negli ultimi kHz dei bordi; lì non si cercano segnali
                 if (Tci is IcomClient) sk.EdgeFraction = 0.10;
+                sk.Allowed = Settings.SkimCwSegments ? CwSegments.Contains : null;
                 sk.SpectrumRow += r => LastSkimmerRow = (float[])r.Clone();
+                sk.ShownText += (ch, t) => { if (ch.Id == ListenId) RxText.Enqueue(t); };
+                sk.ChannelRemoved += ch => { if (ch.Id == ListenId) { ListenId = 0; ListenEnded = true; } };
                 sk.Report599 += (ch, _) => Reports.Enqueue((ch.FrequencyHz, (HfSunSdr.Brand.NewEngine ? CallOf(ch, ch.Text) : Morse.Callsign.Find(ch.Text)) ?? ""));
                 Skimmer = sk;
             }
             if (sk.CenterHz != center) { sk.Clear(); sk.SetCenter(center); }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             sk.Process(iq, pairs);
+            _skBusy += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds;
+            _skAudio += pairs / (double)rate;
+            if (_skAudio >= 2) { SkimmerLoad = _skBusy / _skAudio; _skBusy = _skAudio = 0; AdaptDeep(sk); }
+        }
+
+        private volatile int _listenId;
+        /// <summary>Canale dello skimmer seguito nella finestra di decodifica (0: la decodifica viene dalla radio).</summary>
+        public int ListenId { get => _listenId; set { _listenId = value; if (value != 0) Pending = null; } }
+        /// <summary>Il canale seguito è uscito dallo skimmer (la finestra lo segnala e torna alla radio).</summary>
+        public volatile bool ListenEnded;
+
+        private double _skBusy, _skAudio;
+        /// <summary>Carico dello skimmer: tempo di calcolo diviso tempo reale dell'IQ (1 = non tiene più il passo).</summary>
+        public double SkimmerLoad { get; private set; }
+        /// <summary>Segnali con DeepCW permessi adesso (meno di quelli scelti se il PC non ce la fa); 0 finché non si è misurato.</summary>
+        public int DeepLimit { get; private set; }
+        /// <summary>Il numero di DeepCW si è dovuto abbassare.</summary>
+        public bool DeepLimited => Settings.SkimAutoDeep && DeepLimit > 0 && DeepLimit < Settings.SkimmerDeepChannels;
+
+        /// <summary>Ogni 2 s di IQ: sopra l'80 % del tempo reale DeepCW cala di un quarto (almeno 8), sotto il 50 % risale di 4.</summary>
+        private void AdaptDeep(Skimmer sk)
+        {
+            int want = Settings.SkimmerDeepChannels;
+            if (!Settings.SkimAutoDeep || want <= 8) { DeepLimit = want; sk.MaxDeepChannels = want; return; }
+            int lim = DeepLimit <= 0 || DeepLimit > want ? want : DeepLimit;
+            int was = lim;
+            if (SkimmerLoad > 0.8) lim = Math.Max(8, (int)(lim * 0.75));
+            else if (SkimmerLoad < 0.5 && lim < want) lim = Math.Min(want, lim + 4);
+            DeepLimit = lim;
+            sk.MaxDeepChannels = lim;
+            if (lim < was)
+            {
+                string m = Lang.T($"Skimmer: il PC non tiene il passo ({SkimmerLoad * 100:0} % del tempo reale), DeepCW su {lim} segnali", $"Skimmer: the PC cannot keep up ({SkimmerLoad * 100:0} % of real time), DeepCW on {lim} signals");
+                LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {m}"); LogToFile(m);
+            }
         }
 
         /// <summary>

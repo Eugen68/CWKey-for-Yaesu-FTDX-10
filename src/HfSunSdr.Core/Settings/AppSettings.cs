@@ -259,6 +259,12 @@ namespace HfSunSdr.Settings
         public bool SkimOnlyNew { get; set; }
         /// <summary>Skimmer: «Trust» mostra solo le righe con nominativo affidabile o testo leggibile (DecodeQuality). Acceso di serie.</summary>
         public bool SkimTrust { get; set; } = true;
+        /// <summary>Skimmer: giornale delle stazioni (Documenti › CWKey › Skimmer, un file per sessione).</summary>
+        public bool SkimJournal { get; set; } = true;
+        /// <summary>Skimmer: meno segnali con DeepCW quando il PC non tiene il passo, di nuovo di più quando si libera.</summary>
+        public bool SkimAutoDeep { get; set; } = true;
+        /// <summary>Skimmer: solo i segmenti CW delle bande (IARU regione 1); fuori non si cercano segnali.</summary>
+        public bool SkimCwSegments { get; set; }
         /// <summary>Modo contest: Invio manda la macro giusta (CQ → scambio → TU e log), il progressivo sale dopo il log.</summary>
         public bool ContestMode { get; set; }
         /// <summary>Funzione 599: frecce 1 e 2 dell'ultimo e penultimo 599, spot 599 e analisi del Pile Up. Tasto «599».</summary>

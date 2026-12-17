@@ -146,9 +146,26 @@ namespace HfSunSdr.App
         public void SetSpectrum(float[] row, long centerHz, int rate)
         {
             if (centerHz != _center || (DateTime.UtcNow - _dragAt).TotalSeconds > 3) { if (!_dragging) _dragOffset = 0; }
+            // picchi trattenuti: salgono subito, scendono piano (circa 3 dB al secondo); si ripartono al cambio di centro
+            if (_peak == null || _peak.Length != row.Length || centerHz != _center || rate != _rate) _peak = (float[])row.Clone();
+            else
+            {
+                var now = DateTime.UtcNow;
+                float fall = (float)Math.Clamp((now - _peakAt).TotalSeconds * PeakFallDbPerSecond, 0, 20);
+                _peakAt = now;
+                for (int k = 0; k < row.Length; k++) { float p = _peak[k] - fall; _peak[k] = row[k] > p ? row[k] : p; }
+            }
             _row = row; _center = centerHz; _rate = rate;
             if (_viewCenter == 0) _viewCenter = centerHz;
         }
+
+        private float[]? _peak;
+        private DateTime _peakAt = DateTime.UtcNow;
+        /// <summary>Quanto scende al secondo la linea dei picchi (dB).</summary>
+        public const double PeakFallDbPerSecond = 3;
+        /// <summary>Linea dei picchi trattenuti sopra lo spettro.</summary>
+        public bool ShowPeaks { get; set; } = true;
+        private static readonly Pen PeakPen = new(new SolidColorBrush(Color.FromArgb(150, 255, 210, 90)), 1);
 
         private double Span => _spanHz <= 0 || _rate == 0 ? Math.Max(1, _rate * 0.96) : Math.Min(_spanHz, _rate * 0.96);
         private double ViewCenter => (_spanHz <= 0 ? _center : _viewCenter) + _dragOffset;
@@ -201,6 +218,26 @@ namespace HfSunSdr.App
                 // riempimento sfumato (più acceso in alto) e traccia con un leggero alone
                 ctx.DrawGeometry(FillBrush, GlowPen, geo);
                 ctx.DrawGeometry(null, LinePen, geo);
+                // i picchi degli ultimi secondi: una linea sottile che scende piano (le stazioni a tratti restano visibili)
+                if (ShowPeaks && _peak is { } pk && pk.Length == n)
+                {
+                    var pg = new StreamGeometry();
+                    using (var g = pg.Open())
+                    {
+                        for (int x = 0; x < (int)w; x++)
+                        {
+                            double f0 = Hz(x) - _center, f1 = Hz(x + 1) - _center;
+                            int k0 = (int)((f0 / _rate + 0.5) * n), k1 = Math.Max(k0 + 1, (int)((f1 / _rate + 0.5) * n));
+                            float v = float.MinValue;
+                            for (int k = Math.Max(0, k0); k < Math.Min(n, k1); k++) v = Math.Max(v, pk[k]);
+                            if (v == float.MinValue) v = floor;
+                            double y = h - 4 - Math.Clamp((v - floor) / (top - floor), 0, 1) * (h - 18);
+                            if (x == 0) g.BeginFigure(new Point(x, y), false); else g.LineTo(new Point(x, y));
+                        }
+                        g.EndFigure(false);
+                    }
+                    ctx.DrawGeometry(null, PeakPen, pg);
+                }
             }
             // stazioni
             var stPen = new Pen(new SolidColorBrush(Color.FromArgb(160, 140, 230, 255)), 1);

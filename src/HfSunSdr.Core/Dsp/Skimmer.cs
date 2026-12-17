@@ -110,12 +110,38 @@ namespace HfSunSdr.Dsp
         public double EdgeFraction { get; set; } = 0.04;
 
         /// <summary>
+        /// Se c'è, si cercano segnali nuovi solo dove dice di sì (per esempio <see cref="CwSegments.Contains"/>): FT8, SSB e
+        /// balise fuori dai segmenti CW non prendono canali né DeepCW.
+        /// </summary>
+        public Func<long, bool>? Allowed { get; set; }
+        private bool[]? _allowedMask;
+        private (long Center, bool Mirror, Func<long, bool>? Fn) _maskFor;
+
+        /// <summary>Per ogni riga della FFT: si cercano segnali lì (ricalcolato quando cambiano centro, specchio o filtro).</summary>
+        private bool[]? AllowedMask()
+        {
+            var fn = Allowed;
+            if (fn == null) return null;
+            if (_allowedMask != null && _maskFor == (CenterHz, Mirror, fn)) return _allowedMask;
+            int n = FftSize;
+            var m = new bool[n];
+            for (int k = 0; k < n; k++) m[k] = fn(CenterHz + (long)Math.Round((k < n / 2 ? k : k - n) * BinHz * (Mirror ? -1 : 1)));
+            _allowedMask = m; _maskFor = (CenterHz, Mirror, fn);
+            return m;
+        }
+
+        /// <summary>
         /// Un rapporto «599» o «5NN» appena decodificato su un canale: nei pile-up in split è chi ha appena avuto
         /// il collegamento con la spedizione, quindi lì sta ascoltando il DX (thread dell'audio).
         /// </summary>
         public event Action<SkimmerChannel, string>? Report599;
         /// <summary>Testo decodificato su un canale (thread dell'audio).</summary>
         public event Action<SkimmerChannel, string>? Text;
+        /// <summary>
+        /// Il testo che si vede del canale (thread dell'audio): quello di DeepCW appena dà testo, altrimenti il decodificatore
+        /// classico. Per seguire una stazione dall'SDR nella finestra di decodifica senza muovere la radio.
+        /// </summary>
+        public event Action<SkimmerChannel, string>? ShownText;
         public event Action<SkimmerChannel>? ChannelAdded;
         public event Action<SkimmerChannel>? ChannelRemoved;
         /// <summary>Riga della potenza mediata (dB) da 0 a N-1 in ordine di frequenza crescente (per la cascata).</summary>
@@ -340,6 +366,7 @@ namespace HfSunSdr.Dsp
             }
             float thr = (float)Math.Pow(10, DetectDb / 10);
             int edge = (int)(n * EdgeFraction / 2);
+            var allowed = AllowedMask();
             lock (_lock)
             {
                 // nuovi segnali: massimo locale (±2 righe) del picco trattenuto, sopra la soglia
@@ -347,6 +374,7 @@ namespace HfSunSdr.Dsp
                 {
                     int k = (i + n / 2) % n;          // in ordine di frequenza, senza i bordi della banda
                     if (k <= 2 || k >= n - 2) continue; // componente continua
+                    if (allowed != null && !allowed[k]) continue;   // fuori dai segmenti CW
                     float h = _avg[k];
                     if (h < _floor[k] * thr) continue;
                     if (h < _avg[k - 1] || h < _avg[k + 1] || h < _avg[(k - 2 + n) % n] || h < _avg[(k + 2) % n]) continue;
@@ -443,6 +471,14 @@ namespace HfSunSdr.Dsp
         {
             int have = 0;
             foreach (var ch in _channels) if (ch.HasDeep) have++;
+            if (have > MaxDeepChannels)
+            {
+                // il limite è sceso (PC che non tiene il passo): DeepCW resta ai segnali più forti, il flusso (testo) resta al canale
+                var withDeep = new List<SkimmerChannel>();
+                foreach (var ch in _channels) if (ch.HasDeep) withDeep.Add(ch);
+                withDeep.Sort((a, b) => _avg[a.Bin].CompareTo(_avg[b.Bin]));
+                for (int i = 0; i < withDeep.Count && have > MaxDeepChannels; i++) { withDeep[i].Down = null; withDeep[i].NeedsHistory = false; have--; }
+            }
             if (have < MaxDeepChannels)
             {
                 var cand = new List<SkimmerChannel>();
@@ -488,6 +524,7 @@ namespace HfSunSdr.Dsp
                 else if (ch.DeepWord.Length < 12) ch.DeepWord.Append(c);
             }
             try { Text?.Invoke(ch, t); } catch { }
+            try { ShownText?.Invoke(ch, t); } catch { }
         }
 
         private void RemoveChannel(SkimmerChannel ch)
@@ -559,6 +596,7 @@ namespace HfSunSdr.Dsp
             }
             else if (ch.Word.Length < 12) ch.Word.Append(t);
             try { Text?.Invoke(ch, t); } catch { }
+            if (ch.DeepChars == 0) try { ShownText?.Invoke(ch, t); } catch { }
         }
     }
 }
