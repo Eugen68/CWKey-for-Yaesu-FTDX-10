@@ -2,7 +2,7 @@
 
 **[⬇ Download the latest CWKey-YO9VA for Windows](https://github.com/Eugen68/CWKey-for-Yaesu-FTDX-10/releases/latest)** · based on [CWKey by IZ0JNY](https://github.com/IZ0JNY/CWKey)
 
-CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an **SDRplay RSP** (RSP1A, RSP1B, RSPdx…) on the radio's RF tap. It keeps everything CWKey does (DeepCW decoder, skimmer, keyer, Log4OM, DX cluster) and adds:
+CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an SDR on the radio's RF tap: an **SDRplay RSP** (RSP1A, RSP1B, RSPdx…) or a **TRX-duo / Red Pitaya** on the network. It keeps everything CWKey does (DeepCW decoder, skimmer, keyer, Log4OM, DX cluster) and adds:
 
 - **FTDX10 over USB CAT** (or OmniRig): frequency, mode, split, TX, keyer speed and pitch read from the radio; CW sent by the radio keyer (CAT) or by **DTR/RTS** on the Standard COM port, where **Esc stops at once**. With the radio keyer, Esc cancels what is still queued, but the FTDX10 finishes the piece it is already sending: there is no CAT command that stops it (tested: `TX0`, `KY0`, `KY5`, `KYA`, `BK0/BK1`).
 - **SDRplay RSP opened directly** with the SDRplay API 3.07–3.15: no SDRuno and no virtual audio cable. The RSP **follows the FTDX10** by itself and keeps the radio's VFO away from the RSP's DC spike.
@@ -12,9 +12,9 @@ CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an *
 - **Enhanced decoding engine** from CWK PRO 1.4 (IZ0JNY and JI0VIF): callsigns re-read from the DeepCW probabilities against the callsign database, with repeats added up; QRN and key clicks cleaned before DeepCW; weak signals read only by DeepCW enter the skimmer list; **Trust** button in the skimmer (on by default) to show only rows with a trusted callsign or readable text.
 - **Skimmer extras**: the row callsign is the **run station** in split and pile-ups (right-click → **Block CALL** to keep your choice); rows stay put while a station is sending; **station journal** in `Documents\CWKey\Skimmer`; CPU and skimmer load in the skimmer bar with fewer DeepCW signals when the PC cannot keep up; your callsign **white on red**; peak hold on the band strip; richer row tooltip, **✕ Clear**, optional **CW segments only** filter.
 - **Follow a station on the SDR**: right-click a skimmer row → its live text goes to the decode window while the radio stays where it is.
-- **Sound from the SDR**: right-click a skimmer row → **Monitor** plays that station from the RSP on the PC sound card, without moving the radio; Follow and a QSY from the skimmer play it too. Filter 250 / 500 / 1000 Hz, AGC fast / medium / slow / off, volume and Mute in the decode bar. **NR** cleans the noise with the HamNoise network, strength 0–100 %.
+- **Sound from the SDR**: right-click a skimmer row → **Monitor** plays that station from the SDR (RSP or TRX-duo) on the PC sound card, without moving the radio; Follow and a QSY from the skimmer play it too. Filter 250 / 500 / 1000 Hz, AGC fast / medium / slow / off, volume and Mute in the decode bar. **NR** cleans the noise with the HamNoise neural network, strength 0–100 % (see [Noise reduction](#noise-reduction-with-hamnoise-nr)).
 - **Pile Up on the FTDX10**: opens the split (VFO B 1 kHz up) and follows the 599s of the callers above the DX; **DX Alert** brings the station into view and blinks 3 times; right-click a callsign in the decode window → **Lookup on QRZ.com**.
-- **TRX-duo / Red Pitaya** on the network (HPSDR) as the SDR on the RF tap instead of the RSP; CWKey starts its HPSDR application by itself, protocol 1 or 2. **DEC SDR** on the Decode bar decodes VFO A straight from the SDR with a 500 / 250 / 150 Hz filter.
+- **TRX-duo / Red Pitaya** on the network (HPSDR) as the SDR on the RF tap instead of the RSP; CWKey starts its HPSDR application by itself, protocol 1 or 2. **DEC SDR** on the Decode bar decodes VFO A straight from the SDR with a 500 / 250 / 150 Hz filter (see [TRX-duo](#trx-duo--red-pitaya-on-the-rf-tap)).
 - **IQ recording and playback**: **REC** records the RSP IQ to `Documents\CWKey\IQ`; a recorded WAV plays back through the skimmer, with pause.
 - **Own TX in the decode window** in red (`[TX - hh:mm:ss] - text`), and the **callsign sent to Log4OM** (Remote Control, UDP 2241) on QSY from the skimmer.
 - **DeepCW text after about 1 s** instead of 2 s (same error rate on the test bench); adjustable with `DeepCwDelaySeconds` in the settings file.
@@ -74,6 +74,46 @@ Whichever you use:
 - **Broadcast filters**: if strong AM broadcast stations get in, tick «SDRplay: broadcast notch» in ⚙ (RSP1A AM/FM/DAB filters).
 - **Frequency check**: tune the radio to a station in the skimmer list. Its frequency turns **green** when the radio is within 15 Hz. If known stations always look off by the same amount, set «SDRplay: correction (ppm)» in ⚙: ppm = offset in Hz ÷ frequency in MHz.
 - **One program at a time**: CWKey opens the RSP itself through the SDRplay API, so close SDRuno while CWKey runs. CWKey tunes the RSP to follow the FTDX10 and keeps the radio's VFO away from the RSP's DC spike.
+
+## TRX-duo / Red Pitaya on the RF tap
+
+Instead of the RSP, the RF tap of the FTDX10 can feed a **TRX-duo** (or any Red Pitaya with an HPSDR receiver application). CWKey talks to it over the network with the **HPSDR protocol**, so there is no SDR program, no virtual audio cable and no SDRplay API in between. Tested by YO9VA with a TRX-duo (125 MHz board) running the [red-pitaya-notes](https://github.com/fventuri/red-pitaya-notes) firmware.
+
+**Connection**
+
+- **Network**: an Ethernet cable from the TRX-duo to the PC, directly or through a switch. On a direct cable give the PC a fixed address in the same network as the TRX-duo (YO9VA: TRX-duo `192.168.1.100`, PC `192.168.1.1`).
+- **RF**: the RF tap output goes to the TRX-duo receive input. The same rules as for the RSP apply: the tap must mute in TX (see [Protect the SDR](#ftdx10-rf-tap-for-the-sdr)).
+- **In CWKey**: ⚙ › Radio › «SDR IQ (RF tap)» › «TRX-duo / Red Pitaya on the network (HPSDR)». In «HPSDR: address» type its IP or leave it empty: CWKey then searches every network card, a direct cable too. **Search** shows what answers.
+- **Receive only**: CWKey never asks the TRX-duo to transmit.
+
+**Protocol 1 and 2**
+
+- The TRX-duo web menu has one application per protocol: «SDR receiver compatible with HPSDR» (protocol 1) and «SDR receiver compatible with HPSDR Protocol 2 (8 DDC)» (protocol 2). **CWKey starts the right one by itself** through the TRX-duo web page, at most once a minute, and waits for it to answer. There is no need to pick it from the menu.
+- Next to the address: **Protocol: auto** (recommended, whichever the TRX-duo answers with), **Protocol 1** or **Protocol 2**. The device found shows «(P2)» for protocol 2.
+- IQ at **48, 96 or 192 kHz** (protocol 1 also 384 kHz; protocol 2 stops at 192 kHz). Both protocols give the same signal to the skimmer; protocol 2 is the newer one, with separate ports for control and data.
+- **Power-cycle rule**: after a protocol 2 application has been loaded, the TRX-duo firmware refuses to load any other application until the TRX-duo is switched off and on. If you then ask for protocol 1, CWKey keeps using protocol 2 and says so in the log, so the skimmer never loses its signal.
+- **Windows firewall**: protocol 2 sends the IQ from a different port than the one CWKey talks to. CWKey opens the way for it by itself, with no firewall rule needed.
+- The log (`Documents\CWKey\cwkey-yo9va-log_*.txt`) shows which device, protocol and IQ rate are in use, for example `HPSDR: TRX-duo / Red Pitaya 192.168.1.100 (P2) … protocol 2, IQ at 192 kHz`.
+
+**Decoding from the SDR (DEC SDR)**
+
+- **DEC SDR** on the Decode bar: the decoder listens to the VFO A frequency taken from the skimmer IQ instead of the FTDX10 USB sound card. The filter next to it sets the width: **500, 250 or 150 Hz**. It works with any SDR on the RF tap, the RSP too.
+- The waterfall gets its own 2.4 kHz wide feed from the SDR, so it looks the same as with the radio's sound; the decoder band is marked by blue brackets at the edges.
+- If the IQ stops for more than a second, the button turns **grey** and CWKey goes back to decoding from the radio until the IQ returns.
+- During TX the SDR sound is faded out in 5 ms and stays muted for 300 ms after TX, so the own signal does not reach the decoder and there are no clicks.
+
+## Noise reduction with HamNoise (NR)
+
+[HamNoise](https://github.com/e04/HamNoise) by e04 (the author of DeepCW, MIT licence) is a neural network that removes noise from amateur radio audio. CWKey includes **HamNoise v3.1 with its CW model** and runs it locally on the PC, with no internet and no cloud.
+
+- **Where**: on the **sound from the SDR** (Monitor, Follow, a QSY from the skimmer). Turn on the SDR sound, then **NR** next to AGC in the decode bar.
+- **Strength**: the slider next to NR (shown while NR is on) goes from **0 to 100 %**. 100 % is only the cleaned sound; lower values mix in the original sound, delayed to match, so there is no echo. Around 50–70 % sounds more natural and a very weak signal never disappears. Changes are smooth (50 ms).
+- **What you hear**: the hiss and band noise go away and the CW keying stays clean, so weak stations are much easier to copy by ear.
+- **What it does not touch**: the decoders always get the real signal; NR is only for listening.
+- **Steady carriers** are removed too, so an unkeyed tone fades away. This is how the network works, not a fault.
+- **Cost**: about 60 ms of extra delay and roughly half of one CPU core (measured on an i5-4590S). The sound is resampled 48 kHz → 9.6 kHz for the network and back, on its own thread. If the PC cannot keep up, CWKey drops blocks instead of building up delay and writes «NR: the PC cannot keep up, the sound skips» in the log.
+- The log says `NR: HamNoise network ready` when NR starts. If the network cannot be loaded, NR switches itself off and the log says why.
+- Technical: the network (`denoise.wasm`, from HamNoise commit `dba16b8`) is built into CWKey and run with [Wasmtime](https://wasmtime.dev/) (Apache 2.0).
 
 ## What CWKey does
 
