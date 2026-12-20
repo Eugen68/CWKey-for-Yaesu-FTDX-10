@@ -94,6 +94,10 @@ namespace HfSunSdr.App
         private readonly Button _sdrFilter = new() { Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         private readonly ToggleButton _sdrMute = new() { Content = "Mute", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         private readonly ToggleButton _sdrAgc = new() { Content = "AGC M", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        /// <summary>Riduzione del rumore a rete neurale (HamNoise) sul suono dall'SDR.</summary>
+        private readonly ToggleButton _sdrNr = new() { Content = "NR", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        /// <summary>Quanto ripulito si sente con NR (0–100 %).</summary>
+        private readonly Slider _sdrNrLevel = new() { Minimum = 0, Maximum = 100, Width = 60, MinHeight = 0, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, -6, 0, -6), VerticalAlignment = VerticalAlignment.Center };
         /// <summary>Decodifica dall'SDR (acceso) o dall'audio della radio (spento).</summary>
         private readonly ToggleButton _decSdr = new() { Content = "DEC SDR", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         /// <summary>Filtro del decodificatore dall'SDR: 500 → 250 → 150 Hz.</summary>
@@ -125,7 +129,10 @@ namespace HfSunSdr.App
             _sdrMute.Foreground = _s.SdrAudioMute ? Brushes.OrangeRed : null;
             if (!_s.SdrAudioMute) _sdrMute.ClearValue(TemplatedControl.ForegroundProperty);
             _sdrVol.Value = _s.SdrAudioVolume;
-            foreach (var c in new Control[] { _sdrMute, _sdrLabel, _sdrFilter, _sdrAgc, _sdrVol }) c.IsVisible = _s.SdrAudioOn;
+            _sdrNr.IsChecked = _s.SdrAudioNr;
+            _sdrNrLevel.Value = _s.SdrAudioNrLevel;
+            foreach (var c in new Control[] { _sdrMute, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrVol }) c.IsVisible = _s.SdrAudioOn;
+            _sdrNrLevel.IsVisible = _s.SdrAudioOn && _s.SdrAudioNr;
             _sdrSync = false;
         }
 
@@ -548,6 +555,12 @@ namespace HfSunSdr.App
             };
             ToolTip.SetTip(_sdrMute, Lang.T("Suono dall'SDR muto / acceso (il volume resta quello scelto)", "Sound from the SDR muted / on (the volume stays as set)"));
             _sdrMute.Click += (_, _) => { _s.SdrAudioMute = _sdrMute.IsChecked == true; _dirty = true; SyncSdrBar(); };
+            ToolTip.SetTip(_sdrNr, Lang.T("NR: riduzione del rumore a rete neurale (HamNoise, modello CW) sul suono dall'SDR. Solo per l'ascolto: il decodificatore riceve sempre il segnale vero. Usa circa mezzo core del processore e aggiunge circa 60 ms di ritardo. Il cursore accanto dice quanto",
+                "NR: neural-network noise reduction (HamNoise, CW model) on the sound from the SDR. Listening only: the decoder always gets the real signal. Uses about half a processor core and adds about 60 ms of delay. The slider next to it sets how much"));
+            _sdrNr.Click += (_, _) => { _s.SdrAudioNr = _sdrNr.IsChecked == true; _dirty = true; SyncSdrBar(); };
+            ToolTip.SetTip(_sdrNrLevel, Lang.T("Quanto NR: 100 % solo il suono ripulito, 50 % metà ripulito e metà originale (più naturale, un segno debole non sparisce), 0 % l'originale",
+                "How much NR: 100 % only the cleaned sound, 50 % half cleaned and half original (more natural, a weak sign does not vanish), 0 % the original"));
+            _sdrNrLevel.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty && !_sdrSync) { _s.SdrAudioNrLevel = (int)Math.Round(_sdrNrLevel.Value); _dirty = true; } };
             _sdrVol.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty && !_sdrSync) { _s.SdrAudioVolume = (int)Math.Round(_sdrVol.Value); _dirty = true; } };
             SyncSdrBar();
             ToolTip.SetTip(_decSdr, Lang.T("Decodifica dall'SDR: acceso, il decodificatore ascolta la frequenza del VFO A presa dal flusso IQ dello skimmer (filtro qui accanto) invece della scheda audio della radio. Se l'IQ non arriva il tasto diventa grigio e si decodifica dalla radio",
@@ -564,7 +577,7 @@ namespace HfSunSdr.App
             SyncDecSdr();
             var sdrGap = new Border { Width = 8 };
             var decGap = new Border { Width = 8 };
-            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, sdrGap, _decSdr, _decWidth, decGap, whiteLabel, _white, _cluster, _afc, rec, clear });
+            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrNrLevel, sdrGap, _decSdr, _decWidth, decGap, whiteLabel, _white, _cluster, _afc, rec, clear });
             // DX Alert, Pile Up e Contest stanno nella riga sotto la barra (a sinistra), sia in Decodifica sia in Skimmer
             foreach (var mb in new TemplatedControl[] { _hunt, _pileBtn, _contest, _b599 }) mb.FontSize = 10;
             _modeBox.Children.AddRange(new Control[] { _hunt, _pileBtn, _contest, _b599 });

@@ -13,10 +13,12 @@
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
     <!-- nomi delle porte COM su Windows (Enhanced / Standard del FTDX10) -->
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="Wasmtime" Version="51.0.2" />
   </ItemGroup>
   <!-- modello DeepCW (MIT, e04) dentro la DLL: l'eseguibile resta un file solo -->
   <ItemGroup>
     <EmbeddedResource Include="..\..\models\model_narrow.onnx" LogicalName="DeepCw.model_narrow.onnx" />
+    <EmbeddedResource Include="..\..\models\hamnoise\denoise.wasm" LogicalName="HamNoise.denoise.wasm" />
     <!-- prefissi DXCC (cty.dat di AD1C, country-files.com) per controllare i nominativi -->
     <EmbeddedResource Include="..\..\data\cty.dat" LogicalName="Cty.cty.dat" />
     <!-- database nominativi (Super Check Partial) dato da IZ0JNY: alla prima partenza va nella cartella delle impostazioni -->

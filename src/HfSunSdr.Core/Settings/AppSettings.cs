@@ -295,6 +295,10 @@ namespace HfSunSdr.Settings
         public double SdrAudioAgcSeconds => SdrAudioAgcSpeed switch { 1 => 0.25, 3 => 3.0, _ => 1.0 };
         /// <summary>Suono dall'SDR muto (il volume resta quello scelto).</summary>
         public bool SdrAudioMute { get; set; }
+        /// <summary>Riduzione del rumore a rete neurale (HamNoise) sul suono dall'SDR; solo per l'ascolto.</summary>
+        public bool SdrAudioNr { get; set; }
+        /// <summary>Quanto si sente il suono ripulito da NR (0–100 %, il resto è l'originale).</summary>
+        public int SdrAudioNrLevel { get; set; } = 100;
         /// <summary>Modo contest: Invio manda la macro giusta (CQ → scambio → TU e log), il progressivo sale dopo il log.</summary>
         public bool ContestMode { get; set; }
         /// <summary>Funzione 599: frecce 1 e 2 dell'ultimo e penultimo 599, spot 599 e analisi del Pile Up. Tasto «599».</summary>

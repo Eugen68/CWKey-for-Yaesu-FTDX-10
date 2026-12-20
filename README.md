@@ -150,6 +150,7 @@ GitHub Actions runs the tests on every push and builds the Windows installer and
 ## References
 
 - DeepCW by e04 (MIT): model and Python reference that the C# port comes from.
+- HamNoise by e04 (MIT): the noise-reduction network behind the NR button, run with Wasmtime.
 - SDRplay API 3.x: structures declared as in the official SDRplay headers; the library itself is not included.
 - Part of the code comes from [IP-TRX-CTRL](https://github.com/ic8tem/IP-TRX-CTRL) by IC8TEM. Details in `THIRD-PARTY-NOTICES.txt`.
 

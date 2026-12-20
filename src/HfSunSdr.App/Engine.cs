@@ -585,7 +585,10 @@ namespace HfSunSdr.App
                 if (au.InRate != rate) _sdrAudio = au = new SdrAudio(rate, _audioRing) { PitchHz = au.PitchHz };
                 au.Tune(ListenHz, center, Settings.SkimmerMirror);
                 au.WidthHz = Settings.SdrAudioWidth;
-                au.Volume = Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0;
+                // con NR il volume si applica dopo la rete (che vuole il livello dell'AGC), sul thread di NR
+                bool nr = Settings.SdrAudioNr;
+                au.Volume = nr ? 1 : Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0;
+                au.Sink = nr ? NrFeed : null;
                 au.Agc = Settings.SdrAudioAgc;
                 au.AgcDecaySeconds = Settings.SdrAudioAgcSeconds;
                 au.PitchHz = SdrAudioPitch;
@@ -772,6 +775,53 @@ namespace HfSunSdr.App
             _decGain = g;
             lock (_rxLock) Receiver.Process(_decZeros, n, SdrAudio.OutRate);
         }
+
+        // ---- NR: HamNoise sul suono dall'SDR, su un thread suo (costa circa mezzo core; il thread dell'IQ non aspetta)
+        private readonly System.Collections.Concurrent.ConcurrentQueue<float[]> _nrQueue = new();
+        private readonly SemaphoreSlim _nrSignal = new(0);
+        private Thread? _nrThread;
+        private int _nrQueued;
+        private long _nrDropSaid;
+
+        private void NrFeed(float[] x, int n)
+        {
+            if (_nrThread == null)
+            {
+                _nrThread = new Thread(NrLoop) { IsBackground = true, Name = "HamNoise NR", Priority = ThreadPriority.AboveNormal };
+                _nrThread.Start();
+            }
+            // più di mezzo secondo in coda: la rete non tiene il passo, si butta (meglio un buco che un ritardo che cresce)
+            if (Volatile.Read(ref _nrQueued) > SdrAudio.OutRate / 2)
+            {
+                long now = Environment.TickCount64;
+                if (now - _nrDropSaid > 10_000) { _nrDropSaid = now; Note(Lang.T("NR: il PC non tiene il passo, il suono salta (spegni NR o abbassa DeepCW)", "NR: the PC cannot keep up, the sound skips (turn NR off or lower DeepCW)")); }
+                return;
+            }
+            var b = new float[n];
+            Array.Copy(x, b, n);
+            Interlocked.Add(ref _nrQueued, n);
+            _nrQueue.Enqueue(b);
+            _nrSignal.Release();
+        }
+
+        private void NrLoop()
+        {
+            HfSunSdr.Dsp.HamNoise? hn = null;
+            try { hn = new HfSunSdr.Dsp.HamNoise(); Note(Lang.T("NR: rete HamNoise pronta", "NR: HamNoise network ready")); }
+            catch (Exception ex) { Note(Lang.T($"NR non disponibile: {ex.Message}", $"NR not available: {ex.Message}")); Settings.SdrAudioNr = false; }
+            while (true)
+            {
+                _nrSignal.Wait();
+                if (!_nrQueue.TryDequeue(out var b)) continue;
+                Interlocked.Add(ref _nrQueued, -b.Length);
+                if (hn != null) { hn.Strength = Math.Clamp(Settings.SdrAudioNrLevel, 0, 100) / 100.0; hn.Process(b, b.Length); }
+                float vol = Settings.SdrAudioMute ? 0 : (float)(Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0);
+                for (int i = 0; i < b.Length; i++) b[i] = Math.Clamp(b[i] * vol, -1f, 1f);
+                _audioRing.Write(b);
+            }
+        }
+
+        private void Note(string l) { LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}"); LogToFile(l); }
 
         private SdrAudio? _sdrAudio;
         // scorta di 0,15 s (l'IQ arriva a blocchi); dopo una raffica si recupera piano, si salta solo oltre 1,5 s
