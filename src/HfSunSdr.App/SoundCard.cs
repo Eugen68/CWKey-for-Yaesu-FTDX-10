@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using HfSunSdr.Rig;
 using PortAudioSharp;
 
@@ -21,6 +22,28 @@ namespace HfSunSdr.App
 
         private static readonly object InitLock = new();
         private static bool _init;
+        /// <summary>Flussi PortAudio aperti (ingressi e uscite): con flussi aperti l'elenco non si può rileggere.</summary>
+        private static int _openStreams;
+        internal static void StreamOpened() => Interlocked.Increment(ref _openStreams);
+        internal static void StreamClosed() => Interlocked.Decrement(ref _openStreams);
+
+        /// <summary>
+        /// Rilegge l'elenco delle schede audio: PortAudio lo legge una volta sola, quindi una scheda USB comparsa dopo
+        /// l'avvio (la radio accesa o ricollegata dopo il programma) non si vedrebbe mai. PortAudio va chiuso e riaperto,
+        /// cosa che fermerebbe i flussi aperti: si fa solo quando non ce ne sono (per esempio il suono dall'SDR è spento).
+        /// </summary>
+        public static bool Rescan()
+        {
+            lock (InitLock)
+            {
+                if (!_init || Volatile.Read(ref _openStreams) > 0) return false;
+                try { PortAudio.Terminate(); } catch { }
+                _init = false;
+                PortAudio.Initialize();
+                _init = true;
+                return true;
+            }
+        }
 
         private readonly int _device;
         private readonly int _channels;
@@ -85,7 +108,10 @@ namespace HfSunSdr.App
         public static SoundCard? Open(string wanted)
         {
             Init();
-            int found = Find(string.IsNullOrWhiteSpace(wanted) ? YaesuCodec : wanted.Trim());
+            string key = string.IsNullOrWhiteSpace(wanted) ? YaesuCodec : wanted.Trim();
+            int found = Find(key);
+            // non c'è: forse è comparsa dopo l'avvio (radio accesa dopo il programma); si rilegge l'elenco e si riprova
+            if (found < 0 && Rescan()) found = Find(key);
             if (found < 0) return null;
             var info = PortAudio.GetDeviceInfo(found);
             int ch = Math.Clamp(info.maxInputChannels, 1, 2);
@@ -148,6 +174,7 @@ namespace HfSunSdr.App
                 hostApiSpecificStreamInfo = IntPtr.Zero,
             };
             _stream = new PortAudioSharp.Stream(p, null, rate, 0, StreamFlags.ClipOff, _callback, IntPtr.Zero);
+            StreamOpened();
         }
 
         private StreamCallbackResult OnAudio(IntPtr input, IntPtr output, uint frames, ref StreamCallbackTimeInfo time, StreamCallbackFlags flags, IntPtr user)
@@ -177,6 +204,7 @@ namespace HfSunSdr.App
         public void Dispose()
         {
             Stop();
+            if (_stream != null) StreamClosed();
             try { _stream?.Dispose(); } catch { }
             _stream = null;
         }

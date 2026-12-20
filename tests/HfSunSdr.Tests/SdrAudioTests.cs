@@ -71,6 +71,24 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void Con_150_Hz_un_vicino_a_250_Hz_non_disturba_e_l_audio_va_al_decodificatore()
+        {
+            const int rate = 192000;
+            // filtro del decodificatore a 150 Hz: un vicino forte 250 Hz sopra resta fuori; l'audio arriva al Sink, non alla coda
+            var a = new SdrAudio(rate) { PitchHz = 600, WidthHz = 150 };
+            a.Tune(14_030_000, 14_000_000, false);
+            var got = new System.Collections.Generic.List<float>();
+            a.Sink = (x, n) => { for (int i = 0; i < n; i++) got.Add(x[i]); };
+            a.Process(Carriers(rate, 0.5, 30000, 30250), (int)(rate * 0.5));
+            var o = got.ToArray();
+            Assert.Equal(0, a.Output.Count);
+            Assert.InRange(o.Length, 23900, 24100);   // 0,5 s a 48 kHz
+            int n = 4800, from = o.Length - n;
+            double station = Power(o, from, n, 600, SdrAudio.OutRate), neighbour = Power(o, from, n, 850, SdrAudio.OutRate);
+            Assert.True(station > 1000 * neighbour, $"stazione {station:g3}, vicino {neighbour:g3}");
+        }
+
+        [Fact]
         public void Con_lo_specchio_la_stazione_resta_sul_tono()
         {
             const int rate = 96000;

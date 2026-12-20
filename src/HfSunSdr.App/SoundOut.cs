@@ -78,6 +78,7 @@ namespace HfSunSdr.App
                 hostApiSpecificStreamInfo = IntPtr.Zero,
             };
             so._stream = new PortAudioSharp.Stream(null, p, SdrAudio.OutRate, 0, StreamFlags.ClipOff, so._callback, IntPtr.Zero);
+            SoundCard.StreamOpened();
             so._stream.Start();
             return so;
         }
@@ -101,6 +102,7 @@ namespace HfSunSdr.App
         public void Dispose()
         {
             try { _stream?.Stop(); } catch { }
+            if (_stream != null) SoundCard.StreamClosed();
             try { _stream?.Dispose(); } catch { }
             _stream = null;
         }

@@ -78,6 +78,18 @@ namespace HfSunSdr.Settings
         /// <summary>Valore di <see cref="YaesuIqDevice"/> per l'IQ letto da una registrazione WAV (<see cref="YaesuIqWav"/>).</summary>
         public const string WavIqDevice = "IQ WAV";
         public bool IqFromWav => string.Equals(YaesuIqDevice, WavIqDevice, StringComparison.OrdinalIgnoreCase);
+        /// <summary>Valore di <see cref="YaesuIqDevice"/> per un ricevitore HPSDR in rete (TRX-duo, Red Pitaya; protocollo 1).</summary>
+        public const string HpsdrDevice = "HPSDR";
+        public bool IqFromHpsdr => string.Equals(YaesuIqDevice, HpsdrDevice, StringComparison.OrdinalIgnoreCase);
+        /// <summary>
+        /// Il decodificatore ascolta l'SDR (la frequenza del VFO A presa dal flusso IQ, filtro <see cref="SdrDecodeWidth"/>)
+        /// invece della scheda audio della radio. Senza IQ si torna da solo all'audio della radio.
+        /// </summary>
+        public bool DecodeFromSdr { get; set; }
+        /// <summary>Larghezza del filtro del decodificatore dall'SDR (Hz): 500, 250 o 150.</summary>
+        public int SdrDecodeWidth { get; set; } = 500;
+        /// <summary>HPSDR: indirizzo del ricevitore (vuoto = lo si cerca in rete).</summary>
+        public string HpsdrHost { get; set; } = "";
         /// <summary>Yaesu: registrazione IQ (WAV stereo) da riprodurre al posto dell'SDR, per provare lo skimmer.</summary>
         public string YaesuIqWav { get; set; } = "";
         /// <summary>SDRplay: stato LNA (0 = guadagno massimo).</summary>

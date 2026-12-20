@@ -198,9 +198,17 @@ namespace HfSunSdr.App
             using (ctx.PushOpacity(BitmapOpacity))
             using (ctx.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.HighQuality }))
                 ctx.DrawImage(_bmp, new Rect(0, 0, cols, Bins), new Rect(w - wImg, 0, wImg, h));
-            // fascia del decodificatore (±18 Hz, quanto guarda DeepCW) e segno del pitch della radio
+            // dove ascolta il decodificatore (±18 Hz, quanto guarda DeepCW): solo due parentesi ai bordi, niente fascia sopra
+            // il segnale; e segno del pitch della radio
             double yd = Y(DecodeHz, h), band = Math.Max(3, 36 / (MaxHz - MinHz) * h);
-            ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(60, 120, 170, 255)), new Rect(0, yd - band / 2, w, band));
+            var blue = new Pen(new SolidColorBrush(Color.FromArgb(200, 120, 170, 255)), 2);
+            foreach (var (x0, x1) in new[] { (0.0, 12.0), (w - 12, w) })
+            {
+                double xe = x0 == 0 ? 0 : w;   // il lato verticale sta sul bordo
+                ctx.DrawLine(blue, new Point(x0, yd - band / 2), new Point(x1, yd - band / 2));
+                ctx.DrawLine(blue, new Point(x0, yd + band / 2), new Point(x1, yd + band / 2));
+                ctx.DrawLine(blue, new Point(xe, yd - band / 2), new Point(xe, yd + band / 2));
+            }
             var green = new Pen(new SolidColorBrush(Color.FromArgb(230, 60, 210, 100)), 2);
             double yp = Y(PitchHz, h);
             ctx.DrawLine(green, new Point(0, yp), new Point(7, yp));

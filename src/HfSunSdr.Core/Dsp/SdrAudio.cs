@@ -61,6 +61,11 @@ namespace HfSunSdr.Dsp
         public double Volume { get; set; } = 0.7;
         /// <summary>Dove va l'audio (48 kHz, mono).</summary>
         public AudioRing Output { get; }
+        /// <summary>
+        /// Se c'è, l'audio (48 kHz, mono) va qui invece che in <see cref="Output"/>, sul thread dell'IQ: per il
+        /// decodificatore, che non deve aspettare una scheda audio.
+        /// </summary>
+        public Action<float[], int>? Sink { get; set; }
 
         public SdrAudio(int inRate, AudioRing? output = null)
         {
@@ -99,7 +104,9 @@ namespace HfSunSdr.Dsp
             int w = Math.Clamp(WidthHz, 100, 3000);
             if (w == _builtWidth) return;
             _builtWidth = w;
-            int n = 301;   // a 12 kHz: transizione di circa 200 Hz
+            // Blackman: transizione ≈ 5,5 · fs / n. Fino a 500 Hz bastano 301 prese (circa 220 Hz a 12 kHz); più stretto
+            // il filtro si allunga perché la transizione resti sotto il 60 % della larghezza (150 Hz: circa 730 prese)
+            int n = (int)Math.Clamp(5.5 * _mid / (0.6 * w), 301, 1201) | 1;
             _t2 = Lowpass(n, w / 2.0 / _mid);
             _h2i = new float[2 * n]; _h2q = new float[2 * n]; _p2 = 0;
         }
@@ -163,7 +170,9 @@ namespace HfSunSdr.Dsp
                 }
                 _frac -= 1;
             }
-            if (o > 0) Output.Write(_out.AsSpan(0, o));
+            if (o <= 0) return;
+            if (Sink is { } sink) sink(_out, o);
+            else Output.Write(_out.AsSpan(0, o));
         }
     }
 

@@ -318,7 +318,7 @@ namespace HfSunSdr.App
         public static string SystemLine(Settings.AppSettings? s = null)
         {
             string ver = typeof(Engine).Assembly.GetName().Version?.ToString(3) ?? "?";
-            string radio = s == null ? "" : s.IsYaesu ? $" · Yaesu FTDX10 CAT {(s.YaesuCatVia is 1 or 2 ? $"OmniRig Rig{s.YaesuCatVia}" : $"{s.YaesuCatPort} {s.YaesuBaud}")}{(s.IqFromSdrPlay ? " · SDRplay" : "")}" : s.IsIcom ? $" · Icom USB {(string.IsNullOrWhiteSpace(s.IcomPort) ? "auto" : s.IcomPort)}" : s.IsFlex ? $" · Flex {(string.IsNullOrWhiteSpace(s.FlexHost) ? "auto" : s.FlexHost)}" : $" · SunSDR TCI {s.TciHost}:{s.TciPort}";
+            string radio = s == null ? "" : s.IsYaesu ? $" · Yaesu FTDX10 CAT {(s.YaesuCatVia is 1 or 2 ? $"OmniRig Rig{s.YaesuCatVia}" : $"{s.YaesuCatPort} {s.YaesuBaud}")}{(s.IqFromSdrPlay ? " · SDRplay" : s.IqFromHpsdr ? $" · HPSDR {(string.IsNullOrWhiteSpace(s.HpsdrHost) ? "auto" : s.HpsdrHost)}" : "")}" : s.IsIcom ? $" · Icom USB {(string.IsNullOrWhiteSpace(s.IcomPort) ? "auto" : s.IcomPort)}" : s.IsFlex ? $" · Flex {(string.IsNullOrWhiteSpace(s.FlexHost) ? "auto" : s.FlexHost)}" : $" · SunSDR TCI {s.TciHost}:{s.TciPort}";
             return $"{HfSunSdr.Brand.Name} {ver} · {System.Runtime.InteropServices.RuntimeInformation.OSDescription} · {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture} · .NET {Environment.Version}{radio}";
         }
 
@@ -390,6 +390,18 @@ namespace HfSunSdr.App
                         return rsp;
                     }, 0, 0);
                 }
+                else if (Settings.IqFromHpsdr)
+                {
+                    string host = Settings.HpsdrHost;
+                    // TRX-duo / Red Pitaya in rete: accordato dal programma come l'SDRplay; la correzione in Hz vale qui
+                    yc.UseSdr(rate =>
+                    {
+                        var h = new HfSunSdr.Sdr.HpsdrIqSource(rate, host);
+                        h.Log += l => { LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}"); LogToFile(l); };
+                        _hpsdr = h;
+                        return h;
+                    }, 0, Settings.YaesuSdrCalHz);
+                }
                 else if (Settings.IqFromWav)
                 {
                     string wav = Settings.YaesuIqWav;
@@ -412,12 +424,20 @@ namespace HfSunSdr.App
             t.Log += l => { LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}"); LogToFile(l); };
             if (t is HfSunSdr.Flex.FlexClient fc) fc.Trace += LogToFile;
             if (t is IcomClient ic) ic.Trace += LogToFile;
-            t.RxAudio += (x, n, r) => Receiver.Process(x, n, r);
+            // l'audio della radio va al decodificatore solo se non lo sta ascoltando l'SDR (DecodeFromSdr con IQ che arriva)
+            t.RxAudio += (x, n, r) => { if (!SdrDecoding) lock (_rxLock) { Receiver.ExternalSpectrum = false; Receiver.Process(x, n, r); } };
             t.IqData += OnIq;
             t.CwMonitor += c => TxEcho.Enqueue(c);
             t.CwQueueEmpty += () => TxQueueEmpty = true;
             Tci = t;
             t.Start();
+        }
+
+        private volatile HfSunSdr.Sdr.HpsdrIqSource? _hpsdr;
+        /// <summary>Il ricevitore HPSDR (TRX-duo) che manda l'IQ adesso (null se nessuno).</summary>
+        public HfSunSdr.Sdr.HpsdrIqSource? Hpsdr
+        {
+            get { var h = _hpsdr; return h != null && Tci is HfSunSdr.Yaesu.YaesuClient yc && yc.IqName == h.Name ? h : null; }
         }
 
         private volatile HfSunSdr.Sdr.WavIqSource? _wav;
@@ -571,6 +591,7 @@ namespace HfSunSdr.App
                 au.PitchHz = SdrAudioPitch;
                 au.Process(iq, pairs);
             }
+            DecodeIq(iq, pairs, rate, center);
             if (!SkimmerOn) { _skFill = 0; return; }
             // l'RSP dà blocchi di poche decine di campioni; ogni blocco passa per tutti i canali DeepCW (in parallelo),
             // quindi si raccolgono in pezzi di ~20 ms, come fa lo skimmer RTTY (RttyDecoder): il costo fisso cala di 30 volte
@@ -669,6 +690,87 @@ namespace HfSunSdr.App
             _skBusy += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds;
             _skAudio += pairs / (double)rate;
             if (_skAudio >= 2) { SkimmerLoad = _skBusy / _skAudio; _skBusy = _skAudio = 0; AdaptDeep(sk); }
+        }
+
+        // ---- decodificatore dall'SDR: la frequenza del VFO A presa dal flusso IQ, al posto della scheda audio della radio
+        private readonly object _rxLock = new();
+        private SdrAudio? _decAudio;
+        private long _decLastTicks;
+        private long _decTxUntil;
+        private float[] _decZeros = Array.Empty<float>();
+
+        /// <summary>Il decodificatore ascolta l'SDR adesso (scelto e con IQ arrivato nell'ultimo secondo).</summary>
+        public bool SdrDecoding => Settings.DecodeFromSdr && Environment.TickCount64 - Interlocked.Read(ref _decLastTicks) < 1000;
+
+        private void DecodeIq(float[] iq, int pairs, int rate, long center)
+        {
+            var t = Tci;
+            if (!Settings.DecodeFromSdr || t == null || !t.Ready || t.FreqA <= 0) { _decAudio = null; _decWide = null; return; }
+            var d = _decAudio;
+            if (d == null || d.InRate != rate)
+            {
+                // AGC lento (2 s, come l'AGC lento della radio): nelle pause tra le parole il rumore non sale fino al
+                // livello del segnale (cascata verde e decodificatore che vede segni nel rumore)
+                d = new SdrAudio(rate) { Agc = true, AgcDecaySeconds = 2, Volume = 1 };
+                d.Sink = FeedDecoder;
+                _decAudio = d;
+            }
+            d.Tune(t.FreqA, center, Settings.SkimmerMirror);
+            d.WidthHz = Math.Clamp(Settings.SdrDecodeWidth, 100, 1000);
+            d.PitchHz = SdrAudioPitch;
+            // per la cascata un secondo ricevitore largo 2,4 kHz come il filtro SSB/CW largo della radio: audio da 300 a
+            // 2700 Hz, la stazione sul pitch (centro a 1500 Hz); il filtro stretto resta solo per il decodificatore
+            var wd = _decWide;
+            if (wd == null || wd.InRate != rate)
+            {
+                wd = new SdrAudio(rate) { Agc = true, AgcDecaySeconds = 2, Volume = 1, WidthHz = 2400, PitchHz = 1500 };
+                wd.Sink = FeedSpectrum;
+                _decWide = wd;
+            }
+            wd.Tune(t.FreqA + (long)Math.Round(1500 - d.PitchHz), center, Settings.SkimmerMirror);
+            // in trasmissione l'SDR sente il proprio segnale dal tap: si manda silenzio (il tempo del decodificatore va avanti),
+            // anche per 300 ms dopo, finché il tap e il ricevitore tornano a posto
+            long now = Environment.TickCount64;
+            if (t.Trx) _decTxUntil = now + 300;
+            _decMuted = t.Trx || now < _decTxUntil;
+            Interlocked.Exchange(ref _decLastTicks, now);
+            d.Process(iq, pairs);
+            wd.Process(iq, pairs);
+        }
+
+        private SdrAudio? _decWide;
+        private float _wideGain = 1;
+        private float[] _wideBuf = Array.Empty<float>();
+
+        private void FeedSpectrum(float[] x, int n)
+        {
+            if (_wideBuf.Length < n) _wideBuf = new float[n * 2];
+            float target = _decMuted ? 0 : 1, step = 1f / 240, g = _wideGain;
+            for (int i = 0; i < n; i++)
+            {
+                if (g < target) g = Math.Min(target, g + step); else if (g > target) g = Math.Max(target, g - step);
+                _wideBuf[i] = x[i] * g;
+            }
+            _wideGain = g;
+            lock (_rxLock) { Receiver.ExternalSpectrum = true; Receiver.ProcessSpectrum(_wideBuf, n, SdrAudio.OutRate); }
+        }
+
+        private bool _decMuted;
+
+        private float _decGain = 1;
+
+        private void FeedDecoder(float[] x, int n)
+        {
+            // silenzio in trasmissione con una sfumatura di 5 ms: un taglio netto sarebbe un colpo su tutta la cascata
+            if (_decZeros.Length < n) _decZeros = new float[n * 2];
+            float target = _decMuted ? 0 : 1, step = 1f / 240, g = _decGain;
+            for (int i = 0; i < n; i++)
+            {
+                if (g < target) g = Math.Min(target, g + step); else if (g > target) g = Math.Max(target, g - step);
+                _decZeros[i] = x[i] * g;
+            }
+            _decGain = g;
+            lock (_rxLock) Receiver.Process(_decZeros, n, SdrAudio.OutRate);
         }
 
         private SdrAudio? _sdrAudio;

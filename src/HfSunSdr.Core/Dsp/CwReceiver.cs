@@ -95,6 +95,26 @@ namespace HfSunSdr.Dsp
             if (!AutoWidth) Decoder.Configure(Decoder.FrequencyHz, _width);
         }
 
+        /// <summary>
+        /// La cascata (e il centraggio che la usa) arriva da <see cref="ProcessSpectrum"/> e non dall'audio decodificato:
+        /// con il decodificatore dall'SDR il filtro stretto è solo per il decodificatore, la cascata resta larga come la radio.
+        /// </summary>
+        public bool ExternalSpectrum { get; set; }
+        private StreamResampler? _rsSpec;
+
+        /// <summary>Audio largo solo per la cascata (con <see cref="ExternalSpectrum"/>).</summary>
+        public void ProcessSpectrum(float[] x, int count, int rate)
+        {
+            float[] y;
+            if (rate == Rate) y = count == x.Length ? x : x[..count];
+            else
+            {
+                if (_rsSpec == null || _rsSpec.InRate != rate) _rsSpec = new StreamResampler(rate, Rate);
+                y = _rsSpec.Process(x, count);
+            }
+            Spectrum.Process(y, y.Length);
+        }
+
         public void Process(float[] x, int count, int rate)
         {
             float[] y;
@@ -109,7 +129,7 @@ namespace HfSunSdr.Dsp
             _samples += y.Length;
             lock (_rec) foreach (float v in y) { _rec[_recPos] = v; _recPos = (_recPos + 1) % _rec.Length; }
             Decoder.Process(y, y.Length);
-            Spectrum.Process(y, y.Length);
+            if (!ExternalSpectrum) Spectrum.Process(y, y.Length);
             if (Deep != null && UseDeep)
             {
                 var z = _rs3.Process(y, y.Length);

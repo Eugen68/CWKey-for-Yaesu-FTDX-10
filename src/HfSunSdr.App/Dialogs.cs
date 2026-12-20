@@ -643,8 +643,9 @@ namespace HfSunSdr.App
             iqNames.Insert(0, Lang.T("Nessuno (niente skimmer)", "None (no skimmer)"));
             iqNames.Insert(1, Lang.T("SDRplay RSP diretto (SDRplay API)", "SDRplay RSP direct (SDRplay API)"));
             iqNames.Insert(2, Lang.T("Registrazione IQ (file WAV)", "IQ recording (WAV file)"));
-            if (!string.IsNullOrWhiteSpace(s.YaesuIqDevice) && !s.IqFromWav && !iqNames.Contains(s.YaesuIqDevice)) iqNames.Add(s.YaesuIqDevice);
-            var yIq = Add(Lang.T("IQ dell'SDR (tap RF)", "SDR IQ (RF tap)"), new ComboBox { ItemsSource = iqNames, SelectedIndex = string.IsNullOrWhiteSpace(s.YaesuIqDevice) ? 0 : s.IqFromSdrPlay ? 1 : s.IqFromWav ? 2 : iqNames.IndexOf(s.YaesuIqDevice) });
+            iqNames.Insert(3, Lang.T("TRX-duo / Red Pitaya in rete (HPSDR)", "TRX-duo / Red Pitaya on the network (HPSDR)"));
+            if (!string.IsNullOrWhiteSpace(s.YaesuIqDevice) && !s.IqFromWav && !s.IqFromHpsdr && !iqNames.Contains(s.YaesuIqDevice)) iqNames.Add(s.YaesuIqDevice);
+            var yIq = Add(Lang.T("IQ dell'SDR (tap RF)", "SDR IQ (RF tap)"), new ComboBox { ItemsSource = iqNames, SelectedIndex = string.IsNullOrWhiteSpace(s.YaesuIqDevice) ? 0 : s.IqFromSdrPlay ? 1 : s.IqFromWav ? 2 : s.IqFromHpsdr ? 3 : iqNames.IndexOf(s.YaesuIqDevice) });
             var yWavPath = new TextBox { Text = s.YaesuIqWav, MinWidth = 260 };
             var yWavPick = new Button { Content = "…", Padding = new Thickness(8, 2), Margin = new Thickness(4, 0, 0, 0) };
             var yWav = Add(Lang.T("File IQ (WAV)", "IQ file (WAV)"), new DockPanel());
@@ -674,6 +675,27 @@ namespace HfSunSdr.App
             };
             ToolTip.SetTip(yIq, Lang.T("Per lo skimmer: la scheda (di solito un cavo audio virtuale, VAC o VB-Cable) dove il programma dell'SDR sul tap RF manda l'IQ stereo, come per CW Skimmer. Sinistro = I, destro = Q; se le frequenze escono a specchio accendi «Spettro rovesciato» nelle impostazioni dello skimmer. La larghezza (48/96/192 kHz) è quella dello skimmer",
                 "For the skimmer: the sound card (usually a virtual audio cable, VAC or VB-Cable) where the program of the SDR on the RF tap sends stereo IQ, as for CW Skimmer. Left = I, right = Q; if frequencies come out mirrored turn on \"Inverted spectrum\" in the skimmer settings. The width (48/96/192 kHz) is the skimmer one"));
+            var yHpsdrHost = new TextBox { Text = s.HpsdrHost, MinWidth = 160, Watermark = Lang.T("vuoto = cerca in rete", "empty = search the network") };
+            var yHpsdrFind = new Button { Content = Lang.T("Cerca", "Search"), Padding = new Thickness(8, 2), Margin = new Thickness(6, 0, 0, 0) };
+            var yHpsdrFound = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var yHpsdrPanel = new StackPanel { Orientation = Orientation.Horizontal };
+            yHpsdrPanel.Children.Add(yHpsdrHost); yHpsdrPanel.Children.Add(yHpsdrFind); yHpsdrPanel.Children.Add(yHpsdrFound);
+            var yHpsdr = Add(Lang.T("HPSDR: indirizzo", "HPSDR: address"), yHpsdrPanel);
+            ToolTip.SetTip(yHpsdr, Lang.T("Il TRX-duo (o Red Pitaya) con l'applicazione «SDR receiver compatible with HPSDR» avviata dalla sua pagina web. Vuoto = CWKey lo cerca su tutte le schede di rete, anche su un cavo diretto. Solo ricezione: l'SDR non trasmette mai",
+                "The TRX-duo (or Red Pitaya) with the \"SDR receiver compatible with HPSDR\" application started from its web page. Empty = CWKey searches every network card, a direct cable too. Receive only: the SDR never transmits"));
+            yHpsdrFind.Click += async (_, _) =>
+            {
+                yHpsdrFound.Text = Lang.T("cerco…", "searching…");
+                string h = (yHpsdrHost.Text ?? "").Trim();
+                try
+                {
+                    var list = await System.Threading.Tasks.Task.Run(() => HfSunSdr.Sdr.HpsdrIqSource.Discover(h, 1000));
+                    yHpsdrFound.Text = list.Count == 0 ? Lang.T("nessuno trovato", "none found")
+                        : string.Join(", ", list.Select(d => d.Name + (d.Busy ? Lang.T(" (occupato)", " (busy)") : "")));
+                    if (list.Count > 0 && h.Length == 0) yHpsdrHost.Text = list[0].Address.ToString();
+                }
+                catch (Exception ex) { yHpsdrFound.Text = ex.Message; }
+            };
             var yCenter = Add(Lang.T("Centro dell'SDR (kHz)", "SDR centre (kHz)"), Num(s.YaesuSdrCenterHz / 1000.0, 0, 60000, 1, "0.000"));
             ToolTip.SetTip(yCenter, Lang.T("La frequenza centrale (LO) impostata nel programma dell'SDR, per esempio 14040. 0 = la stessa del VFO A del FTDX10, se il programma dell'SDR resta centrato sulla radio",
                 "The centre frequency (LO) set in the SDR program, for example 14040. 0 = the same as the FTDX10 VFO A, if the SDR program stays centred on the radio"));
@@ -712,8 +734,9 @@ namespace HfSunSdr.App
                 SetRowVisible(yCat, yaesu && yVia.SelectedIndex == 0);
                 SetRowVisible(yBaud, yaesu && yVia.SelectedIndex == 0);
                 // SDRplay diretto: il centro lo decide il programma (segue la radio); con un cavo audio si scrive
-                SetRowVisible(yCenter, yaesu && yIq.SelectedIndex > 1);
+                SetRowVisible(yCenter, yaesu && (yIq.SelectedIndex == 2 || yIq.SelectedIndex > 3));
                 SetRowVisible(yCal, yaesu && yIq.SelectedIndex > 1);
+                SetRowVisible(yHpsdr, yaesu && yIq.SelectedIndex == 3);
                 foreach (var c in rspRows) SetRowVisible(c, yaesu && yIq.SelectedIndex == 1);
                 SetRowVisible(yWav, yaesu && yIq.SelectedIndex == 2);
             }
@@ -1027,7 +1050,8 @@ namespace HfSunSdr.App
                 s.YaesuPtt = Math.Max(0, yPtt.SelectedIndex);
                 s.YaesuKeyerMemory = Math.Max(0, yMem.SelectedIndex) + 1;
                 s.YaesuAudio = yAudio.SelectedIndex > 0 ? yAudio.SelectedItem as string ?? "" : "";
-                s.YaesuIqDevice = yIq.SelectedIndex switch { 0 => "", 1 => HfSunSdr.Settings.AppSettings.SdrPlayDevice, 2 => HfSunSdr.Settings.AppSettings.WavIqDevice, _ => yIq.SelectedItem as string ?? "" };
+                s.YaesuIqDevice = yIq.SelectedIndex switch { 0 => "", 1 => HfSunSdr.Settings.AppSettings.SdrPlayDevice, 2 => HfSunSdr.Settings.AppSettings.WavIqDevice, 3 => HfSunSdr.Settings.AppSettings.HpsdrDevice, _ => yIq.SelectedItem as string ?? "" };
+                s.HpsdrHost = (yHpsdrHost.Text ?? "").Trim();
                 s.YaesuIqWav = (yWavPath.Text ?? "").Trim().Trim('"');
                 s.RspLna = (int)(rspLna.Value ?? 3);
                 s.RspGainReduction = (int)(rspGr.Value ?? 40);

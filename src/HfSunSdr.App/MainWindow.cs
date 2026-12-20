@@ -94,6 +94,20 @@ namespace HfSunSdr.App
         private readonly Button _sdrFilter = new() { Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         private readonly ToggleButton _sdrMute = new() { Content = "Mute", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         private readonly ToggleButton _sdrAgc = new() { Content = "AGC M", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        /// <summary>Decodifica dall'SDR (acceso) o dall'audio della radio (spento).</summary>
+        private readonly ToggleButton _decSdr = new() { Content = "DEC SDR", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        /// <summary>Filtro del decodificatore dall'SDR: 500 → 250 → 150 Hz.</summary>
+        private readonly Button _decWidth = new() { Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+
+        /// <summary>Tasti del decodificatore dall'SDR: acceso/spento, filtro; grigio se scelto ma l'IQ non arriva (decodifica dalla radio).</summary>
+        private void SyncDecSdr()
+        {
+            _decSdr.IsChecked = _s.DecodeFromSdr;
+            _decWidth.Content = $"{_s.SdrDecodeWidth} Hz";
+            _decWidth.IsVisible = _s.DecodeFromSdr;
+            if (_s.DecodeFromSdr && !_engine.SdrDecoding) _decSdr.Foreground = Brushes.Gray;
+            else _decSdr.ClearValue(TemplatedControl.ForegroundProperty);
+        }
 
         /// <summary>«AGC F», «AGC M», «AGC S» o «AGC off».</summary>
         private string AgcLabel() => !_s.SdrAudioAgc ? "AGC off" : _s.SdrAudioAgcSpeed switch { 1 => "AGC F", 3 => "AGC S", _ => "AGC M" };
@@ -307,7 +321,7 @@ namespace HfSunSdr.App
             ToolTip.SetTip(gear, Lang.T("Impostazioni", "Settings", "Configuración", "Paramètres", "Настройки", "Einstellungen"));
             gear.Click += async (_, _) =>
             {
-                var old = (_s.Radio, _s.TciHost, _s.TciPort, _s.Receiver, _s.FlexHost, _s.FlexPort, _s.FlexSlice, _s.DaxChannel, _s.IcomPort, (_s.YaesuCatPort, _s.YaesuCatVia, _s.YaesuBaud, _s.YaesuKeyPort, _s.YaesuKeyRts, _s.YaesuPtt, _s.YaesuKeyerMemory, _s.YaesuAudio, _s.YaesuIqDevice, _s.YaesuSdrCenterHz, _s.YaesuSdrCalHz));
+                var old = (_s.Radio, _s.TciHost, _s.TciPort, _s.Receiver, _s.FlexHost, _s.FlexPort, _s.FlexSlice, _s.DaxChannel, _s.IcomPort, (_s.YaesuCatPort, _s.YaesuCatVia, _s.YaesuBaud, _s.YaesuKeyPort, _s.YaesuKeyRts, _s.YaesuPtt, _s.YaesuKeyerMemory, _s.YaesuAudio, _s.YaesuIqDevice, _s.YaesuSdrCenterHz, _s.YaesuSdrCalHz, _s.HpsdrHost));
                 var oldRsp = (_s.RspLna, _s.RspGainReduction, _s.RspAgc, _s.RspPpm, _s.RspNotch);
                 var oldCat = (_s.CatActive, _s.CatPort, _s.CatBaud, _s.CatId, _s.CatAutoSend);
                 string oldScp = _s.ScpPath, oldLang = _s.Language, oldLog = LogFilePath();
@@ -321,7 +335,7 @@ namespace HfSunSdr.App
                     _s.RspRememberBand();   // LNA e guadagno scritti in ⚙ valgono per la banda di adesso
                     _macroPanel.Reload();
                     ApplySpotPlaces();
-                    if (old != (_s.Radio, _s.TciHost, _s.TciPort, _s.Receiver, _s.FlexHost, _s.FlexPort, _s.FlexSlice, _s.DaxChannel, _s.IcomPort, (_s.YaesuCatPort, _s.YaesuCatVia, _s.YaesuBaud, _s.YaesuKeyPort, _s.YaesuKeyRts, _s.YaesuPtt, _s.YaesuKeyerMemory, _s.YaesuAudio, _s.YaesuIqDevice, _s.YaesuSdrCenterHz, _s.YaesuSdrCalHz))) { if (_engine.Tci != null) _engine.Connect(); }
+                    if (old != (_s.Radio, _s.TciHost, _s.TciPort, _s.Receiver, _s.FlexHost, _s.FlexPort, _s.FlexSlice, _s.DaxChannel, _s.IcomPort, (_s.YaesuCatPort, _s.YaesuCatVia, _s.YaesuBaud, _s.YaesuKeyPort, _s.YaesuKeyRts, _s.YaesuPtt, _s.YaesuKeyerMemory, _s.YaesuAudio, _s.YaesuIqDevice, _s.YaesuSdrCenterHz, _s.YaesuSdrCalHz, _s.HpsdrHost))) { if (_engine.Tci != null) _engine.Connect(); }
                     // guadagno dell'SDRplay: sul ricevitore che lavora, senza scollegare la radio
                     else if (oldRsp != (_s.RspLna, _s.RspGainReduction, _s.RspAgc, _s.RspPpm, _s.RspNotch)) { _engine.AutoLna.Reset(); _engine.ApplyRspOptions(); UpdateLnaLabel(); }
                     // nuova larghezza di banda dello skimmer: subito, senza spegnerlo e riaccenderlo
@@ -536,8 +550,21 @@ namespace HfSunSdr.App
             _sdrMute.Click += (_, _) => { _s.SdrAudioMute = _sdrMute.IsChecked == true; _dirty = true; SyncSdrBar(); };
             _sdrVol.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty && !_sdrSync) { _s.SdrAudioVolume = (int)Math.Round(_sdrVol.Value); _dirty = true; } };
             SyncSdrBar();
+            ToolTip.SetTip(_decSdr, Lang.T("Decodifica dall'SDR: acceso, il decodificatore ascolta la frequenza del VFO A presa dal flusso IQ dello skimmer (filtro qui accanto) invece della scheda audio della radio. Se l'IQ non arriva il tasto diventa grigio e si decodifica dalla radio",
+                "Decode from the SDR: on, the decoder listens to the VFO A frequency taken from the skimmer IQ stream (filter next to it) instead of the radio sound card. If no IQ arrives the button turns grey and decoding comes from the radio"));
+            ToolTip.SetTip(_decWidth, Lang.T("Filtro del decodificatore dall'SDR: clic per 500 / 250 / 150 Hz", "Filter of the decoder from the SDR: click for 500 / 250 / 150 Hz"));
+            _decSdr.Click += (_, _) =>
+            {
+                _s.DecodeFromSdr = _decSdr.IsChecked == true; _dirty = true;
+                _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
+                SyncDecSdr();
+                Log(_s.DecodeFromSdr ? Lang.T($"Decodifica dall'SDR (VFO A, filtro {_s.SdrDecodeWidth} Hz)", $"Decoding from the SDR (VFO A, {_s.SdrDecodeWidth} Hz filter)") : Lang.T("Decodifica dall'audio della radio", "Decoding from the radio audio"));
+            };
+            _decWidth.Click += (_, _) => { _s.SdrDecodeWidth = _s.SdrDecodeWidth switch { 500 => 250, 250 => 150, _ => 500 }; _dirty = true; SyncDecSdr(); };
+            SyncDecSdr();
             var sdrGap = new Border { Width = 8 };
-            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, sdrGap, whiteLabel, _white, _cluster, _afc, rec, clear });
+            var decGap = new Border { Width = 8 };
+            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, sdrGap, _decSdr, _decWidth, decGap, whiteLabel, _white, _cluster, _afc, rec, clear });
             // DX Alert, Pile Up e Contest stanno nella riga sotto la barra (a sinistra), sia in Decodifica sia in Skimmer
             foreach (var mb in new TemplatedControl[] { _hunt, _pileBtn, _contest, _b599 }) mb.FontSize = 10;
             _modeBox.Children.AddRange(new Control[] { _hunt, _pileBtn, _contest, _b599 });
@@ -1867,7 +1894,13 @@ namespace HfSunSdr.App
         private void Tick()
         {
             _ticks++;
-            if (_ticks % 5 == 0) { _ovl.IsVisible = RspOverload.Show; FollowRspBand(); _engine.TickAutoLna(); UpdateLnaLabel(); }
+            if (_ticks % 5 == 0)
+            {
+                _ovl.IsVisible = RspOverload.Show; FollowRspBand(); _engine.TickAutoLna(); UpdateLnaLabel();
+                // decodifica dall'SDR: il tono del pitch della radio e il tasto grigio se l'IQ non arriva
+                if (_s.DecodeFromSdr && _monHz == 0) _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
+                SyncDecSdr();
+            }
             bool any = false;
             while (_engine.Rows.TryDequeue(out var row)) { _wf.Add(row.row, row.t); any = true; }
             while (_engine.DeepChars.TryDequeue(out var chars)) _wf.AddChars(chars);
