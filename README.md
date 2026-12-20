@@ -14,6 +14,7 @@ CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an *
 - **Follow a station on the SDR**: right-click a skimmer row → its live text goes to the decode window while the radio stays where it is.
 - **Sound from the SDR**: right-click a skimmer row → **Monitor** plays that station from the RSP on the PC sound card, without moving the radio; Follow and a QSY from the skimmer play it too. Filter 250 / 500 / 1000 Hz, AGC fast / medium / slow / off, volume and Mute in the decode bar.
 - **Pile Up on the FTDX10**: opens the split (VFO B 1 kHz up) and follows the 599s of the callers above the DX; **DX Alert** brings the station into view and blinks 3 times; right-click a callsign in the decode window → **Lookup on QRZ.com**.
+- **TRX-duo / Red Pitaya** on the network (HPSDR) as the SDR on the RF tap instead of the RSP; CWKey starts its HPSDR application by itself. **DEC SDR** on the Decode bar decodes VFO A straight from the SDR with a 500 / 250 / 150 Hz filter.
 - **IQ recording and playback**: **REC** records the RSP IQ to `Documents\CWKey\IQ`; a recorded WAV plays back through the skimmer, with pause.
 - **Own TX in the decode window** in red (`[TX - hh:mm:ss] - text`), and the **callsign sent to Log4OM** (Remote Control, UDP 2241) on QSY from the skimmer.
 - **DeepCW text after about 1 s** instead of 2 s (same error rate on the test bench); adjustable with `DeepCwDelaySeconds` in the settings file.
