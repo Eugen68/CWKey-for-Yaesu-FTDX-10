@@ -678,8 +678,11 @@ namespace HfSunSdr.App
             var yHpsdrHost = new TextBox { Text = s.HpsdrHost, MinWidth = 160, Watermark = Lang.T("vuoto = cerca in rete", "empty = search the network") };
             var yHpsdrFind = new Button { Content = Lang.T("Cerca", "Search"), Padding = new Thickness(8, 2), Margin = new Thickness(6, 0, 0, 0) };
             var yHpsdrFound = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var yHpsdrProto = new ComboBox { Margin = new Thickness(6, 0, 0, 0), ItemsSource = new[] { Lang.T("Protocollo: auto", "Protocol: auto"), Lang.T("Protocollo 1", "Protocol 1"), Lang.T("Protocollo 2", "Protocol 2") }, SelectedIndex = Math.Clamp(s.HpsdrProtocol, 0, 2) };
+            ToolTip.SetTip(yHpsdrProto, Lang.T("Auto: quello con cui il TRX-duo risponde. 1 o 2: CWKey avvia sul TRX-duo l'applicazione per quel protocollo (1: «SDR receiver compatible with HPSDR», 2: «… HPSDR Protocol 2 (8 DDC)»). Attenzione: dopo il protocollo 2 il TRX-duo torna al protocollo 1 solo spento e riacceso",
+                "Auto: whichever the TRX-duo answers with. 1 or 2: CWKey starts the TRX-duo application for that protocol (1: \"SDR receiver compatible with HPSDR\", 2: \"… HPSDR Protocol 2 (8 DDC)\"). Note: after protocol 2 the TRX-duo goes back to protocol 1 only after switching it off and on"));
             var yHpsdrPanel = new StackPanel { Orientation = Orientation.Horizontal };
-            yHpsdrPanel.Children.Add(yHpsdrHost); yHpsdrPanel.Children.Add(yHpsdrFind); yHpsdrPanel.Children.Add(yHpsdrFound);
+            yHpsdrPanel.Children.Add(yHpsdrHost); yHpsdrPanel.Children.Add(yHpsdrProto); yHpsdrPanel.Children.Add(yHpsdrFind); yHpsdrPanel.Children.Add(yHpsdrFound);
             var yHpsdr = Add(Lang.T("HPSDR: indirizzo", "HPSDR: address"), yHpsdrPanel);
             ToolTip.SetTip(yHpsdr, Lang.T("Il TRX-duo (o Red Pitaya) con l'applicazione «SDR receiver compatible with HPSDR» avviata dalla sua pagina web. Vuoto = CWKey lo cerca su tutte le schede di rete, anche su un cavo diretto. Solo ricezione: l'SDR non trasmette mai",
                 "The TRX-duo (or Red Pitaya) with the \"SDR receiver compatible with HPSDR\" application started from its web page. Empty = CWKey searches every network card, a direct cable too. Receive only: the SDR never transmits"));
@@ -1052,6 +1055,7 @@ namespace HfSunSdr.App
                 s.YaesuAudio = yAudio.SelectedIndex > 0 ? yAudio.SelectedItem as string ?? "" : "";
                 s.YaesuIqDevice = yIq.SelectedIndex switch { 0 => "", 1 => HfSunSdr.Settings.AppSettings.SdrPlayDevice, 2 => HfSunSdr.Settings.AppSettings.WavIqDevice, 3 => HfSunSdr.Settings.AppSettings.HpsdrDevice, _ => yIq.SelectedItem as string ?? "" };
                 s.HpsdrHost = (yHpsdrHost.Text ?? "").Trim();
+                s.HpsdrProtocol = Math.Max(0, yHpsdrProto.SelectedIndex);
                 s.YaesuIqWav = (yWavPath.Text ?? "").Trim().Trim('"');
                 s.RspLna = (int)(rspLna.Value ?? 3);
                 s.RspGainReduction = (int)(rspGr.Value ?? 40);

@@ -74,5 +74,51 @@ namespace HfSunSdr.Tests
             Assert.Equal(0.5f, dest[250], 5);
             Assert.Equal(0, HpsdrIqSource.ParseEp6(new byte[64], dest, out _, out _));
         }
+            [Fact]
+        public void Protocollo_2_ricerca_del_TRX_duo()
+        {
+            // risposta vera del TRX-duo con «SDR receiver compatible with HPSDR Protocol 2»
+            var hex = "0000000002002632f01b5a03270100000000000008010000";
+            var r = new byte[60];
+            for (int i = 0; i < hex.Length / 2; i++) r[i] = Convert.ToByte(hex.Substring(2 * i, 2), 16);
+            var d = HpsdrIqSource.ParseDiscovery2(r, System.Net.IPAddress.Parse("192.168.1.100"));
+            Assert.NotNull(d);
+            Assert.Equal(2, d!.Protocol);
+            Assert.Equal("00:26:32:F0:1B:5A", d.Mac);
+            Assert.Equal("TRX-duo / Red Pitaya", d.Kind);
+            Assert.False(d.Busy);
+            Assert.Null(HpsdrIqSource.ParseDiscovery(r, System.Net.IPAddress.Loopback));
+            Assert.Equal(0x02, HpsdrIqSource.DiscoveryPacket2()[4]);
+        }
+
+        [Fact]
+        public void Protocollo_2_comandi_senza_PTT()
+        {
+            var hp = HpsdrIqSource.HighPriority2(true, 14_030_000);
+            Assert.Equal(1444, hp.Length);
+            Assert.Equal(0x01, hp[4]);   // avvio, PTT spento
+            uint pw = (uint)(hp[9] << 24 | hp[10] << 16 | hp[11] << 8 | hp[12]);
+            Assert.InRange(pw * HpsdrIqSource.P2Clock / 4294967296.0, 14_029_999.9, 14_030_000.1);
+            Assert.Equal(0x00, HpsdrIqSource.HighPriority2(false, 14_030_000)[4]);
+            var ddc = HpsdrIqSource.Ddc2(192000);
+            Assert.Equal(0x01, ddc[7]);
+            Assert.Equal(192, ddc[18] << 8 | ddc[19]);
+            Assert.Equal(24, ddc[22]);
+        }
+
+        [Fact]
+        public void Protocollo_2_IQ_con_Q_invertito()
+        {
+            var p = new byte[16 + 6 * 238];
+            p[3] = 7; p[13] = 24; p[14] = 0; p[15] = 238;
+            // primo campione: I = 0,5 (0x400000), Q = 0,25 (0x200000)
+            p[16] = 0x40; p[19] = 0x20;
+            var dest = new float[2 * 238];
+            int n = HpsdrIqSource.ParseIq2(p, dest, out uint seq);
+            Assert.Equal(238, n);
+            Assert.Equal(7u, seq);
+            Assert.Equal(0.5f, dest[0], 5);
+            Assert.Equal(-0.25f, dest[1], 5);
+        }
     }
 }

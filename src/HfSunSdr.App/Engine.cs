@@ -396,7 +396,7 @@ namespace HfSunSdr.App
                     // TRX-duo / Red Pitaya in rete: accordato dal programma come l'SDRplay; la correzione in Hz vale qui
                     yc.UseSdr(rate =>
                     {
-                        var h = new HfSunSdr.Sdr.HpsdrIqSource(rate, host);
+                        var h = new HfSunSdr.Sdr.HpsdrIqSource(rate, host) { PreferredProtocol = Settings.HpsdrProtocol };
                         h.Log += l => { LogLines.Enqueue($"{DateTime.Now:HH:mm:ss} {l}"); LogToFile(l); };
                         _hpsdr = h;
                         return h;

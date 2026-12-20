@@ -90,6 +90,8 @@ namespace HfSunSdr.Settings
         public int SdrDecodeWidth { get; set; } = 500;
         /// <summary>HPSDR: indirizzo del ricevitore (vuoto = lo si cerca in rete).</summary>
         public string HpsdrHost { get; set; } = "";
+        /// <summary>HPSDR: protocollo (0 = quello con cui risponde, 1 o 2); decide anche quale applicazione avviare sul TRX-duo.</summary>
+        public int HpsdrProtocol { get; set; }
         /// <summary>Yaesu: registrazione IQ (WAV stereo) da riprodurre al posto dell'SDR, per provare lo skimmer.</summary>
         public string YaesuIqWav { get; set; } = "";
         /// <summary>SDRplay: stato LNA (0 = guadagno massimo).</summary>
