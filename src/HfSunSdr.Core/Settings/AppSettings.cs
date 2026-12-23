@@ -544,9 +544,7 @@ namespace HfSunSdr.Settings
                 string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SunKeyMB1", "settings.json");
                 if (File.Exists(old)) { try { File.Copy(old, path); fromMb1 = true; } catch { } }
             }
-            AppSettings s;
-            try { s = File.Exists(path) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Json) ?? new() : new(); }
-            catch { s = new(); }
+            AppSettings s = ReadOrBackup(path);
             if (fromMb1) { s.Radio = "mb1"; s.CatEnabled = true; }
             if (newSession) { s.SpotServerPort = FreeSpotPort(); s.WinX = double.NaN; s.WinY = double.NaN; }
             var def = DefaultMacros();
@@ -610,7 +608,67 @@ namespace HfSunSdr.Settings
         public void Save(string? path = null)
         {
             path ??= SettingsFile;
-            try { File.WriteAllText(path, JsonSerializer.Serialize(this, Json)); } catch { }
+            try
+            {
+                lock (SaveLock)
+                {
+                    // prima tutto in un file a parte, fino al disco; poi prende il posto di quello buono, che resta come .bak:
+                    // se il PC si spegne a metà le impostazioni di prima ci sono ancora
+                    string tmp = path + ".tmp";
+                    using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        JsonSerializer.Serialize(f, this, Json);
+                        f.Flush(flushToDisk: true);
+                    }
+                    if (File.Exists(path)) File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
+                    else File.Move(tmp, path);
+                }
+            }
+            catch { }
+        }
+
+        private static readonly object SaveLock = new();
+
+        /// <summary>Cosa è successo leggendo le impostazioni (file rovinato, copia di riserva), o null se tutto bene.</summary>
+        public static string? LoadWarning { get; private set; }
+
+        /// <summary>Il file delle impostazioni; se è rovinato si mette da parte (.bad) e si usa la copia di riserva (.bak).</summary>
+        private static AppSettings ReadOrBackup(string path)
+        {
+            LoadWarning = null;
+            string bak = path + ".bak";
+            string? why = null;
+            if (File.Exists(path))
+            {
+                if (TryRead(path, out why) is { } ok) return ok;
+                try { File.Copy(path, path + ".bad", true); File.Delete(path); } catch { }
+            }
+            else if (!File.Exists(bak)) return new();   // primo avvio
+            else why = Lang.T("il file non c'è", "the file is missing");
+            if (File.Exists(bak) && TryRead(bak, out _) is { } old)
+            {
+                LoadWarning = Lang.T($"Impostazioni non leggibili ({why}): uso la copia di riserva", $"Settings not readable ({why}): using the backup copy");
+                try { File.Copy(bak, path, true); } catch { }
+                return old;
+            }
+            LoadWarning = Lang.T($"Impostazioni non leggibili ({why}) e nessuna copia di riserva: si riparte da quelle di serie", $"Settings not readable ({why}) and no backup copy: starting from the defaults");
+            return new();
+        }
+
+        private static AppSettings? TryRead(string path, out string? why)
+        {
+            why = null;
+            for (int i = 0; ; i++)
+            {
+                try
+                {
+                    if (JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Json) is { } s) return s;
+                    why = Lang.T("file vuoto", "empty file");
+                    return null;
+                }
+                catch (IOException ex) when (i < 5) { why = ex.Message; System.Threading.Thread.Sleep(100); }   // occupato (antivirus, copia): si riprova
+                catch (Exception ex) { why = ex.Message; return null; }
+            }
         }
     }
 }

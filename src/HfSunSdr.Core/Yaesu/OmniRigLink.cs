@@ -22,6 +22,8 @@ namespace HfSunSdr.Yaesu
         int Split { get; set; }
         int Tx { get; set; }
         int Pitch { get; }
+        /// <summary>VFO in ricezione e in trasmissione (PM_VFO…).</summary>
+        int Vfo { get; set; }
         /// <summary>Comando CAT grezzo, senza risposta attesa.</summary>
         void SendCustomCommand(string command);
     }
@@ -35,6 +37,8 @@ namespace HfSunSdr.Yaesu
     public sealed class OmniRigLink : ICatLink
     {
         // costanti di OmniRig (OmniRig.tlb, RigParamX)
+        // la prima lettera è il VFO di ricezione, la seconda quello di trasmissione
+        public const int PM_VFOAA = 0x80, PM_VFOAB = 0x100, PM_VFOBA = 0x200, PM_VFOBB = 0x400, PM_VFOA = 0x800, PM_VFOB = 0x1000;
         public const int PM_SPLITON = 0x00008000, PM_SPLITOFF = 0x00010000;
         public const int PM_RX = 0x00200000, PM_TX = 0x00400000;
         public const int PM_CW_U = 0x00800000, PM_CW_L = 0x01000000, PM_SSB_U = 0x02000000, PM_SSB_L = 0x04000000;
@@ -100,6 +104,11 @@ namespace HfSunSdr.Yaesu
                             if (a.Length > 0) _rig.Split = a == "0" ? PM_SPLITOFF : PM_SPLITON;
                             else if (online) reply.Append(_rig.Split == PM_SPLITON ? "ST1;" : "ST0;");
                             break;
+                        case "VS":
+                            // VFO in primo piano; se il file della radio di OmniRig non lo legge, nessuna risposta
+                            if (a.Length > 0) _rig.Vfo = a == "0" ? PM_VFOA : PM_VFOB;
+                            else if (online && VfoReply(_rig.Vfo) is string vs) reply.Append(vs);
+                            break;
                         case "KP":
                             if (a.Length > 0) _rig.SendCustomCommand(c + ";");
                             else if (online && _rig.Pitch is >= 300 and <= 1050 && _rig.Pitch is int p) reply.Append("KP").Append(((p - 300) / 10).ToString("D2", CultureInfo.InvariantCulture)).Append(';');
@@ -125,6 +134,11 @@ namespace HfSunSdr.Yaesu
 
         private static int? Hz(string digits) =>
             long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long v) && v > 0 && v <= int.MaxValue ? (int)v : null;
+
+        private static string? VfoReply(int vfo) => vfo switch
+        {
+            PM_VFOA or PM_VFOAA or PM_VFOAB => "VS0;", PM_VFOB or PM_VFOBA or PM_VFOBB => "VS1;", _ => null,
+        };
 
         /// <summary>Codice MD0x di Yaesu → modo di OmniRig.</summary>
         public static int? ModeFlag(char c) => char.ToUpperInvariant(c) switch
@@ -182,6 +196,7 @@ namespace HfSunSdr.Yaesu
         public int Split { get => (int)_rig.Split; set => _rig.Split = value; }
         public int Tx { get => (int)_rig.Tx; set => _rig.Tx = value; }
         public int Pitch => (int)_rig.Pitch;
+        public int Vfo { get => (int)_rig.Vfo; set => _rig.Vfo = value; }
         public void SendCustomCommand(string command) => _rig.SendCustomCommand(command, 0, "");
     }
 }

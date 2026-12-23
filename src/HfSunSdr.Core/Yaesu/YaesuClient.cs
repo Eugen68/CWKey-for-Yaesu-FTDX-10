@@ -212,6 +212,8 @@ namespace HfSunSdr.Yaesu
                     _memUnreadable = false;
                     Interlocked.Exchange(ref _lastReplyTicks, Environment.TickCount64);
                     // niente informazioni automatiche: si legge tutto a domanda, così l'ordine è certo
+                    // il collegamento è caduto mentre trasmettevamo: prima di tutto la radio torna in ricezione
+                    if (_rxUnconfirmed) { ForceRx(10_000); Send("TX0;"); }
                     Send("AI0;ID;VS;FA;FB;MD0;TX;ST;KS;KP;XT;");
                     OpenKeyLine();
                     OpenAudio();
@@ -220,6 +222,7 @@ namespace HfSunSdr.Yaesu
                     while (!ct.IsCancellationRequested)
                     {
                         await Task.Delay(PollMs, ct);
+                        CheckMaxTx();
                         if (Environment.TickCount64 - Interlocked.Read(ref _lastReplyTicks) > ReplyTimeout.TotalMilliseconds)
                         {
                             try { _hint = link.NoReplyHint; } catch { }
@@ -381,6 +384,7 @@ namespace HfSunSdr.Yaesu
                 case "TX":
                     {
                         bool tx = p[0] != '0';
+                        OnTxState(tx);
                         if (tx == Trx) return false;
                         Trx = tx; return true;
                     }
@@ -643,6 +647,67 @@ namespace HfSunSdr.Yaesu
         private int _txGen;
         private volatile bool _pttByUs;
 
+        // Trasmissione comandata da noi: PTT, avvio del keyer della radio e arresto passano da questo lucchetto insieme al
+        // numero di generazione, così un Esc non cade mai tra il controllo e il comando.
+        private readonly object _txLock = new();
+        private volatile bool _radioKeying;   // il keyer della radio sta mandando un nostro messaggio
+        private long _txSince;                // da quando trasmettiamo noi (ms), 0 = no
+        private volatile bool _rxUnconfirmed; // abbiamo messo la radio in TX e non ha ancora detto di essere tornata in RX
+        private long _forceRxUntil;           // fino a qui un «TX» letto dalla radio si annulla con TX0
+        private int _forceRxLeft;
+
+        /// <summary>Il programma sta trasmettendo (la radio lo conferma solo alla lettura dopo).</summary>
+        public bool Keying => _pttByUs || _radioKeying;
+
+        /// <summary>Durata massima di una trasmissione del programma: oltre, si torna in ricezione.</summary>
+        internal TimeSpan MaxTx { get; set; } = TimeSpan.FromMinutes(5);
+
+        /// <summary>Per un po' la radio deve stare in ricezione: se risponde ancora «TX», TX0 si ripete (poche volte).</summary>
+        private void ForceRx(int ms)
+        {
+            Volatile.Write(ref _forceRxLeft, 3);
+            Interlocked.Exchange(ref _forceRxUntil, Environment.TickCount64 + ms);
+        }
+
+        /// <summary>Comincia una nostra trasmissione (con <see cref="_txLock"/> preso).</summary>
+        private void TxStarted()
+        {
+            Interlocked.Exchange(ref _forceRxUntil, 0);
+            _rxUnconfirmed = true;
+            if (_txSince == 0) _txSince = Environment.TickCount64;
+        }
+
+        /// <summary>La radio ha detto se trasmette: conferma della ricezione, o TX0 da ripetere dopo un arresto.</summary>
+        private void OnTxState(bool tx)
+        {
+            if (Keying) return;
+            if (!tx)
+            {
+                _rxUnconfirmed = false;
+                // ancora 0,4 s di guardia: il messaggio del keyer potrebbe partire subito dopo questa risposta
+                long soon = Environment.TickCount64 + 400;
+                if (Interlocked.Read(ref _forceRxUntil) > soon) Interlocked.Exchange(ref _forceRxUntil, soon);
+                return;
+            }
+            if (Environment.TickCount64 >= Interlocked.Read(ref _forceRxUntil)) return;
+            lock (_txLock)
+            {
+                if (Keying || Environment.TickCount64 >= Interlocked.Read(ref _forceRxUntil) || _forceRxLeft <= 0) return;
+                _forceRxLeft--;
+                Send("TX0;");
+            }
+        }
+
+        private void CheckMaxTx()
+        {
+            lock (_txLock)
+            {
+                if (!Keying || _txSince == 0 || Environment.TickCount64 - _txSince <= MaxTx.TotalMilliseconds) return;
+                StopKeying();
+            }
+            Write(Lang.T($"Trasmissione fermata: più di {MaxTx.TotalMinutes:0.#} minuti di seguito", $"Transmission stopped: more than {MaxTx.TotalMinutes:0.#} minutes in a row"));
+        }
+
         public Task<bool> SendCwAsync(string text)
         {
             if (!Connected) return Task.FromResult(false);
@@ -663,11 +728,18 @@ namespace HfSunSdr.Yaesu
 
         private void StopKeying()
         {
-            Interlocked.Increment(ref _txGen);
-            while (_txQueue.TryTake(out _)) { }
-            try { _key?.SetKey(false); } catch (Exception ex) { Report(Lang.T("Manipolazione: tasto non rilasciato", "Keying: key not released"), ex); }
-            if (_pttByUs) { _pttByUs = false; PttOff(); }
-            else if (_key == null && Trx) Send("TX0;");   // ferma anche il messaggio del keyer della radio
+            lock (_txLock)
+            {
+                Interlocked.Increment(ref _txGen);
+                while (_txQueue.TryTake(out _)) { }
+                try { _key?.SetKey(false); } catch (Exception ex) { Report(Lang.T("Manipolazione: tasto non rilasciato", "Keying: key not released"), ex); }
+                bool radio = _radioKeying || (_key == null && Trx);
+                _radioKeying = false;
+                _txSince = 0;
+                if (_pttByUs) { _pttByUs = false; PttOff(); ForceRx(1500); }
+                // ferma anche il messaggio del keyer della radio, senza aspettare che la radio dica di essere in TX
+                else if (radio) { Send("TX0;"); ForceRx(1500); }
+            }
         }
 
         private void EnsureTxThread()
@@ -702,7 +774,8 @@ namespace HfSunSdr.Yaesu
                         {
                             // coda finita: un attimo di coda prima di tornare in ricezione
                             Thread.Sleep(50);
-                            if (_txQueue.Count == 0) { _pttByUs = false; PttOff(); }
+                            lock (_txLock)
+                                if (_pttByUs && _txQueue.Count == 0) { _pttByUs = false; _txSince = 0; PttOff(); }
                         }
                         if (_txQueue.Count == 0) { try { CwQueueEmpty?.Invoke(); } catch { } }
                         if (_txQueue.Count == 0 && _memDirty != 0) RestoreMemoryWhenIdle(ct);
@@ -732,8 +805,13 @@ namespace HfSunSdr.Yaesu
             if (key == null) return;
             if (!_pttByUs && Ptt != PttMode.None)
             {
-                PttOn();
-                _pttByUs = true;
+                lock (_txLock)
+                {
+                    if (gen != Volatile.Read(ref _txGen)) return;   // Esc arrivato intanto
+                    TxStarted();
+                    _pttByUs = true;
+                    PttOn();
+                }
                 if (CwMacrosDelay > 0) Thread.Sleep(CwMacrosDelay);
             }
             double unit = CwTimeline.UnitMs(CwMacrosSpeed > 0 ? CwMacrosSpeed : 25);
@@ -743,8 +821,11 @@ namespace HfSunSdr.Yaesu
             {
                 foreach (var step in CwTimeline.Build(text))
                 {
-                    if (gen != Volatile.Read(ref _txGen)) break;
-                    key.SetKey(step.Down);
+                    lock (_txLock)
+                    {
+                        if (gen != Volatile.Read(ref _txGen)) break;
+                        key.SetKey(step.Down);
+                    }
                     at += step.Units * unit;
                     WaitUntil(sw, at);
                     if (step.Echo != null) { try { CwMonitor?.Invoke(step.Echo); } catch { } }   // anche lo spazio: l'eco ha le parole separate
@@ -762,7 +843,13 @@ namespace HfSunSdr.Yaesu
         {
             SaveMemory();
             int m = KeyerMemory;
-            Send($"KM{m}{text.TrimEnd()}}};KY{YaesuCat.TextMemoryPlay(m)};");
+            lock (_txLock)
+            {
+                if (gen != Volatile.Read(ref _txGen)) return;   // Esc mentre si leggeva la memoria
+                TxStarted();
+                _radioKeying = true;
+                Send($"KM{m}{text.TrimEnd()}}};KY{YaesuCat.TextMemoryPlay(m)};");
+            }
             double unit = CwTimeline.UnitMs(CwMacrosSpeed > 0 ? CwMacrosSpeed : 25);
             var sw = Stopwatch.StartNew();
             double at = 0;
@@ -775,6 +862,8 @@ namespace HfSunSdr.Yaesu
                 try { CwMonitor?.Invoke(step.Echo); } catch { }   // anche lo spazio: l'eco ha le parole separate
             }
             WaitUntil(sw, at);
+            lock (_txLock)
+                if (gen == Volatile.Read(ref _txGen)) { _radioKeying = false; _txSince = 0; }
         }
 
         // ================================================================ memoria del keyer della radio

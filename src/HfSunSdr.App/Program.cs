@@ -73,6 +73,13 @@ namespace HfSunSdr.App
             RequestedThemeVariant = ThemeVariant.Dark;
         }
 
+        private static Settings.AppSettings LoadSettings()
+        {
+            var s = Settings.AppSettings.Load();
+            if (Settings.AppSettings.LoadWarning is { } w) Engine.LogToFile(w);
+            return s;
+        }
+
         public override void OnFrameworkInitializationCompleted()
         {
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d)
@@ -82,14 +89,14 @@ namespace HfSunSdr.App
                 // la copia normale è già aperta e non è stata scelta una sessione: si chiede quale sessione aprire
                 if (Settings.AppSettings.Session.Length == 0 && !Instances.TryTake(""))
                 {
-                    var s0 = Settings.AppSettings.Load();
+                    var s0 = LoadSettings();
                     Lang.Init(s0.Language);
                     var sw = new SessionWindow();
                     d.MainWindow = sw;
                     sw.Chosen += name =>
                     {
                         Settings.AppSettings.Session = name;
-                        var s = Settings.AppSettings.Load();
+                        var s = LoadSettings();
                         Lang.Init(s.Language);
                         s.LocalizeMacroNames();
                         var mw = new MainWindow(s);
@@ -101,7 +108,7 @@ namespace HfSunSdr.App
                 else
                 {
                     if (Settings.AppSettings.Session.Length > 0) Instances.TryTake(Settings.AppSettings.Session);
-                    var s = Settings.AppSettings.Load();
+                    var s = LoadSettings();
                     Lang.Init(s.Language);
                     s.LocalizeMacroNames();
                     d.MainWindow = new MainWindow(s);

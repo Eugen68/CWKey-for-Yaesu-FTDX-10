@@ -100,7 +100,7 @@ Instead of the RSP, the RF tap of the FTDX10 can feed a **TRX-duo** (or any Red 
 - **DEC SDR** on the Decode bar: the decoder listens to the VFO A frequency taken from the skimmer IQ instead of the FTDX10 USB sound card. The filter next to it sets the width: **500, 250 or 150 Hz**. It works with any SDR on the RF tap, the RSP too.
 - The waterfall gets its own 2.4 kHz wide feed from the SDR, so it looks the same as with the radio's sound; the decoder band is marked by blue brackets at the edges.
 - If the IQ stops for more than a second, the button turns **grey** and CWKey goes back to decoding from the radio until the IQ returns.
-- During TX the SDR sound is faded out in 5 ms and stays muted for 300 ms after TX, so the own signal does not reach the decoder and there are no clicks.
+- During TX the SDR signal is faded out in 5 ms and stays muted for 300 ms after TX, both for the decoder and for the SDR sound in the speaker, so the own signal is not decoded and there are no clicks.
 
 ## Noise reduction with HamNoise (NR)
 

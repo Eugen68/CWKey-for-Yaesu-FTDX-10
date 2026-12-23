@@ -576,8 +576,24 @@ namespace HfSunSdr.App
             }
         }
 
+        /// <summary>
+        /// In trasmissione (e nei 300 ms dopo) l'SDR sul tap sente il proprio segnale: decodificatore e altoparlante tacciono.
+        /// La radio dice «TX» solo alla lettura successiva, quindi conta anche quello che il programma sta trasmettendo.
+        /// Una registrazione riprodotta non c'entra con la trasmissione.
+        /// </summary>
+        private bool TxMuted()
+        {
+            var t = Tci;
+            if (t == null || WavPlayback != null) return false;
+            long now = Environment.TickCount64;
+            if (t.Trx || t is HfSunSdr.Yaesu.YaesuClient { Keying: true }) _decTxUntil = now + 300;
+            return now < _decTxUntil;
+        }
+
         private void OnIq(float[] iq, int pairs, int rate, long center)
         {
+            _decMuted = TxMuted();
+            _audioRing.Muted = _decMuted;
             if (_recWanted && WavPlayback == null) RecordIq(iq, pairs, rate, center);   // una riproduzione non si registra di nuovo
             // il suono qui, sul thread dell'IQ: non aspetta mai lo skimmer
             if (_sdrAudio is { } au && ListenHz > 0)
@@ -586,7 +602,8 @@ namespace HfSunSdr.App
                 au.Tune(ListenHz, center, Settings.SkimmerMirror);
                 au.WidthHz = Settings.SdrAudioWidth;
                 // con NR il volume si applica dopo la rete (che vuole il livello dell'AGC), sul thread di NR
-                bool nr = Settings.SdrAudioNr;
+                // la rete si carica alla prima accensione: finché non è pronta si sente il suono senza NR
+                bool nr = Settings.SdrAudioNr && NrReady();
                 au.Volume = nr ? 1 : Settings.SdrAudioMute ? 0 : Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0;
                 au.Sink = nr ? NrFeed : null;
                 au.Agc = Settings.SdrAudioAgc;
@@ -731,12 +748,8 @@ namespace HfSunSdr.App
                 _decWide = wd;
             }
             wd.Tune(t.FreqA + (long)Math.Round(1500 - d.PitchHz), center, Settings.SkimmerMirror);
-            // in trasmissione l'SDR sente il proprio segnale dal tap: si manda silenzio (il tempo del decodificatore va avanti),
-            // anche per 300 ms dopo, finché il tap e il ricevitore tornano a posto
-            long now = Environment.TickCount64;
-            if (t.Trx) _decTxUntil = now + 300;
-            _decMuted = t.Trx || now < _decTxUntil;
-            Interlocked.Exchange(ref _decLastTicks, now);
+            // in trasmissione (vedi TxMuted) si manda silenzio: il tempo del decodificatore va avanti
+            Interlocked.Exchange(ref _decLastTicks, Environment.TickCount64);
             d.Process(iq, pairs);
             wd.Process(iq, pairs);
         }
@@ -783,13 +796,23 @@ namespace HfSunSdr.App
         private int _nrQueued;
         private long _nrDropSaid;
 
-        private void NrFeed(float[] x, int n)
+        private volatile HfSunSdr.Dsp.HamNoise? _nrNet;
+
+        /// <summary>La rete è pronta; se no parte il suo thread (o lo si sveglia per riprovare) e la carica.</summary>
+        private bool NrReady()
         {
+            if (_nrNet != null) return true;
             if (_nrThread == null)
             {
                 _nrThread = new Thread(NrLoop) { IsBackground = true, Name = "HamNoise NR", Priority = ThreadPriority.AboveNormal };
                 _nrThread.Start();
             }
+            else if (_nrSignal.CurrentCount == 0) _nrSignal.Release();
+            return false;
+        }
+
+        private void NrFeed(float[] x, int n)
+        {
             // più di mezzo secondo in coda: la rete non tiene il passo, si butta (meglio un buco che un ritardo che cresce)
             if (Volatile.Read(ref _nrQueued) > SdrAudio.OutRate / 2)
             {
@@ -806,15 +829,28 @@ namespace HfSunSdr.App
 
         private void NrLoop()
         {
-            HfSunSdr.Dsp.HamNoise? hn = null;
-            try { hn = new HfSunSdr.Dsp.HamNoise(); Note(Lang.T("NR: rete HamNoise pronta", "NR: HamNoise network ready")); }
-            catch (Exception ex) { Note(Lang.T($"NR non disponibile: {ex.Message}", $"NR not available: {ex.Message}")); Settings.SdrAudioNr = false; }
             while (true)
             {
+                if (_nrNet == null && Settings.SdrAudioNr)
+                {
+                    try { _nrNet = new HfSunSdr.Dsp.HamNoise(); Note(Lang.T("NR: rete HamNoise pronta", "NR: HamNoise network ready")); }
+                    catch (Exception ex) { Settings.SdrAudioNr = false; Note(Lang.T($"NR non disponibile: {ex.Message}", $"NR not available: {ex.Message}")); }
+                }
                 _nrSignal.Wait();
                 if (!_nrQueue.TryDequeue(out var b)) continue;
                 Interlocked.Add(ref _nrQueued, -b.Length);
-                if (hn != null) { hn.Strength = Math.Clamp(Settings.SdrAudioNrLevel, 0, 100) / 100.0; hn.Process(b, b.Length); }
+                if (_nrNet is { } hn)
+                {
+                    // un errore della rete spegne NR, non il programma: il suono continua senza; riacceso NR si ricarica
+                    try { hn.Strength = Math.Clamp(Settings.SdrAudioNrLevel, 0, 100) / 100.0; hn.Process(b, b.Length); }
+                    catch (Exception ex)
+                    {
+                        Settings.SdrAudioNr = false;
+                        _nrNet = null;
+                        try { hn.Dispose(); } catch { }
+                        Note(Lang.T($"NR spento per un errore: {ex.Message}", $"NR turned off after an error: {ex.Message}"));
+                    }
+                }
                 float vol = Settings.SdrAudioMute ? 0 : (float)(Math.Clamp(Settings.SdrAudioVolume, 0, 200) / 100.0);
                 for (int i = 0; i < b.Length; i++) b[i] = Math.Clamp(b[i] * vol, -1f, 1f);
                 _audioRing.Write(b);

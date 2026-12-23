@@ -116,6 +116,27 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void In_trasmissione_l_uscita_tace_sfumando()
+        {
+            var r = new AudioRing(48000, 1, 0.01);
+            var ones = new float[20000]; Array.Fill(ones, 1f);
+            r.Write(ones);
+            var d = new float[1000];
+            r.Read(d);
+            Assert.Equal(1f, d[999]);
+            r.Muted = true;
+            r.Read(d);
+            Assert.InRange(d[0], 0.98f, 1f);     // niente taglio netto
+            Assert.Equal(0f, d[300]);
+            Assert.Equal(0f, d[999]);
+            Assert.True(r.Count < 20000 - 1900);  // la coda scorre: dopo non si sente il passato
+            r.Muted = false;
+            r.Read(d);
+            Assert.InRange(d[0], 0f, 0.02f);
+            Assert.Equal(1f, d[999]);
+        }
+
+        [Fact]
         public void Dopo_un_buco_si_riparte_sfumando()
         {
             var r = new AudioRing(48000, 0.5, 0.01);

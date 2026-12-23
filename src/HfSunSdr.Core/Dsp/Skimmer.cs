@@ -166,7 +166,9 @@ namespace HfSunSdr.Dsp
         private readonly SkimmerChannel?[] _byBin;
         private readonly List<SkimmerChannel> _channels = new();
         private readonly object _lock = new();
-        private int _nextId = 1;
+        // numeri mai riusati, nemmeno da uno skimmer nuovo (spento e riacceso, altra larghezza): il nominativo tenuto per
+        // un numero non deve finire su un'altra stazione
+        private static int _lastId;
         private readonly double _holdDecay, _avgA;
 
         /// <param name="sampleRate">frequenza del flusso IQ; deve essere multipla di 200 (passo di 5 ms)</param>
@@ -396,7 +398,7 @@ namespace HfSunSdr.Dsp
                         if (Near(k) != null) continue;
                     }
                     if (_channels.Count >= MaxChannels) break;
-                    var ch = new SkimmerChannel(_nextId++, k, TickMs) { LastActiveTick = _tick };
+                    var ch = new SkimmerChannel(System.Threading.Interlocked.Increment(ref _lastId), k, TickMs) { LastActiveTick = _tick };
                     Place(ch, k);
                     _channels.Add(ch);
                     _byBin[k] = ch;

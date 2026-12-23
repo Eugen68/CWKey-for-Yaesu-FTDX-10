@@ -169,5 +169,23 @@ namespace HfSunSdr.Tests
             Assert.StartsWith("DX de IZ0JNY-#:", got);
             Assert.Contains("IK0ABC", got);
         }
+
+        [Fact]
+        public async System.Threading.Tasks.Task Logger_che_non_legge_non_blocca()
+        {
+            int port = 47800 + System.Random.Shared.Next(500);
+            using var srv = new HfSunSdr.Spots.SpotServer(port, "IZ0JNY") { WriteTimeout = System.TimeSpan.FromMilliseconds(500) };
+            srv.Start();
+            using var c = new System.Net.Sockets.TcpClient { ReceiveBufferSize = 4096 };
+            await c.ConnectAsync("127.0.0.1", port);
+            await c.GetStream().WriteAsync(System.Text.Encoding.ASCII.GetBytes("A\r\n"));
+            for (int i = 0; i < 100 && srv.ClientCount == 0; i++) await System.Threading.Tasks.Task.Delay(20);
+            Assert.Equal(1, srv.ClientCount);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 8000; i++) srv.Spot(7_000_000 + i * 500L, "IK0ABC", 20, 25, true);
+            Assert.True(sw.Elapsed.TotalSeconds < 5, $"{sw.Elapsed.TotalSeconds:0.0} s");
+            for (int i = 0; i < 200 && srv.ClientCount > 0; i++) await System.Threading.Tasks.Task.Delay(20);
+            Assert.Equal(0, srv.ClientCount);   // scollegato
+        }
     }
 }

@@ -1020,6 +1020,7 @@ namespace HfSunSdr.App
             DispatcherTimer.RunOnce(() => { if (_s.CheckUpdates) CheckForUpdate(); }, TimeSpan.FromSeconds(4));
             new DispatcherTimer(TimeSpan.FromHours(2), DispatcherPriority.Background, (_, _) => { if (_s.CheckUpdates) CheckForUpdate(); }).Start();
             if (_s.SkimmerOn) ShowTab(1);
+            if (AppSettings.LoadWarning is { } lw) Flash(lw, 20);
             Closing += (_, _) =>
             {
                 if (WindowState == WindowState.Normal && Position.X > -10000) { _s.WinX = Position.X; _s.WinY = Position.Y; _s.WinW = Width; _s.WinH = Height; }   // ridotta a icona: -32000
@@ -1913,6 +1914,7 @@ namespace HfSunSdr.App
                 // decodifica dall'SDR: il tono del pitch della radio e il tasto grigio se l'IQ non arriva
                 if (_s.DecodeFromSdr && _monHz == 0) _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
                 SyncDecSdr();
+                if (_sdrNr.IsChecked == true && !_s.SdrAudioNr) SyncSdrBar();   // NR spento da un errore
             }
             bool any = false;
             while (_engine.Rows.TryDequeue(out var row)) { _wf.Add(row.row, row.t); any = true; }

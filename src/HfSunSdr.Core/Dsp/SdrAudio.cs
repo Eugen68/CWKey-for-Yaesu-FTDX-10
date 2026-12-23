@@ -198,6 +198,10 @@ namespace HfSunSdr.Dsp
         private readonly bool _canCatchUp;
         private readonly object _lock = new();
 
+        private float _gain = 1;
+        /// <summary>Uscita in silenzio (in trasmissione), con una sfumatura di 5 ms; la coda continua a scorrere.</summary>
+        public volatile bool Muted;
+
         public AudioRing(int rate, double maxSeconds, double prefillSeconds = 0.12, bool catchUp = true)
         {
             _canCatchUp = catchUp;
@@ -261,7 +265,9 @@ namespace HfSunSdr.Dsp
                     float a = _buf[_read], b = _count > 1 ? _buf[(_read + 1) % _buf.Length] : a;
                     float v = a + (b - a) * (float)_frac;
                     if (_fadeIn > 0) { v *= 1 - _fadeIn / (float)Fade; _fadeIn--; }
-                    dest[n++] = v;
+                    float target = Muted ? 0 : 1;
+                    if (_gain != target) _gain = _gain < target ? Math.Min(target, _gain + 1f / Fade) : Math.Max(target, _gain - 1f / Fade);
+                    dest[n++] = v * _gain;
                     _frac += speed;
                     while (_frac >= 1 && _count > 0) { _frac -= 1; _read = (_read + 1) % _buf.Length; _count--; }
                 }

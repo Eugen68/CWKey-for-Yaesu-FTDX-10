@@ -49,6 +49,21 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void Uno_skimmer_nuovo_non_riusa_i_numeri()
+        {
+            const int rate = 48000;
+            var iq = new float[rate * 8 * 2];
+            new MorseSynth { SampleRate = rate, Wpm = 26, Amplitude = 0.1, Seed = 3, LeadInMs = 300 }.AddToIq(iq, "CQ DE YO9VA YO9VA K", 2500, 0);
+            MorseSynth.AddNoise(iq, rate, 0.1, 15);
+            int[] Ids() { var sk = new Skimmer(rate) { CenterHz = 14_025_000 }; Feed(sk, iq, 0, 8); return sk.Channels.Select(c => c.Id).ToArray(); }
+            var first = Ids();
+            var second = Ids();
+            Assert.NotEmpty(first);
+            Assert.NotEmpty(second);
+            Assert.Empty(first.Intersect(second));   // il nominativo tenuto per un numero non passa a un'altra stazione
+        }
+
+        [Fact]
         public void Stazione_in_pausa_esce_dopo_il_tempo_massimo()
         {
             const int rate = 48000;

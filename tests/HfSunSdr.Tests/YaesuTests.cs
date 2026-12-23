@@ -21,6 +21,10 @@ namespace HfSunSdr.Tests
             public int Ks = 25, Kp = 30;
             public bool Tx, Split, Xt, VfoB;
             public volatile bool Mute;
+            /// <summary>Il keyer della radio va in trasmissione con KY (e ci resta fino a TX0).</summary>
+            public bool KeyerTx;
+            /// <summary>Quanti TX0 la radio ignora (il messaggio non era ancora partito).</summary>
+            public int IgnoreRx;
             public readonly string[] Memories = { "", "", "", "", "" };
             public readonly List<string> Commands = new();
             public event Action<string>? Received;
@@ -31,6 +35,7 @@ namespace HfSunSdr.Tests
                 foreach (var c in command.Split(';', StringSplitOptions.RemoveEmptyEntries))
                 {
                     lock (Commands) Commands.Add(c);
+                    OnCommand?.Invoke(c);
                     string a = c.Length > 2 ? c.Substring(2) : "";
                     switch (c.Substring(0, 2))
                     {
@@ -38,7 +43,7 @@ namespace HfSunSdr.Tests
                         case "FA": if (a.Length > 0) FA = long.Parse(a, CultureInfo.InvariantCulture); else sb.Append($"FA{FA:D9};"); break;
                         case "FB": if (a.Length > 0) FB = long.Parse(a, CultureInfo.InvariantCulture); else sb.Append($"FB{FB:D9};"); break;
                         case "MD": if (a.Length > 1) Mode = a[1]; else sb.Append($"MD0{Mode};"); break;
-                        case "TX": if (a.Length > 0) Tx = a != "0"; else sb.Append(Tx ? "TX1;" : "TX0;"); break;
+                        case "TX": if (a == "0" && IgnoreRx > 0) IgnoreRx--; else if (a.Length > 0) Tx = a != "0"; else sb.Append(Tx ? "TX1;" : "TX0;"); break;
                         case "VS": if (a.Length > 0) VfoB = a != "0"; else sb.Append(VfoB ? "VS1;" : "VS0;"); break;
                         case "ST": if (a.Length > 0) Split = a != "0"; else sb.Append(Split ? "ST1;" : "ST0;"); break;
                         case "XT": if (a.Length > 0) Xt = a != "0"; else sb.Append(Xt ? "XT1;" : "XT0;"); break;
@@ -52,6 +57,7 @@ namespace HfSunSdr.Tests
                                 else Memories[m] = a.Substring(1).TrimEnd('}').TrimEnd();
                                 break;
                             }
+                        case "KY": if (KeyerTx) Tx = true; break;
                     }
                 }
                 if (sb.Length > 0 && !Mute)
@@ -63,6 +69,9 @@ namespace HfSunSdr.Tests
                     Received?.Invoke(r.Substring(half));
                 }
             }
+
+            /// <summary>Chiamato appena arriva un comando (prima che la radio risponda alla prossima domanda).</summary>
+            public Action<string>? OnCommand;
 
             public bool Has(string cmd) { lock (Commands) return Commands.Contains(cmd); }
             public void Dispose() { }
@@ -358,6 +367,105 @@ namespace HfSunSdr.Tests
             Assert.False(radio.Tx);
         }
 
+        [Fact]
+        public void Esc_appena_partito_il_keyer_della_radio()
+        {
+            // la lettura di TX è lenta: il programma non sa ancora che la radio trasmette
+            var radio = new FakeFtdx10 { Ks = 10, KeyerTx = true };
+            using var c = Connect(radio);
+            c.PollMs = 1000;
+            Thread.Sleep(100);
+            c.SendCwAsync("CQ CQ CQ CQ").Wait();
+            Wait(() => radio.Has("KY6"));
+            Assert.True(c.Keying);
+            Assert.False(c.Trx);
+            c.StopCwAsync().Wait();
+            Assert.False(radio.Tx);
+            Assert.False(c.Keying);
+        }
+
+        [Fact]
+        public void Esc_ripetuto_se_la_radio_resta_in_TX()
+        {
+            var radio = new FakeFtdx10 { Ks = 10, KeyerTx = true, IgnoreRx = 1 };
+            using var c = Connect(radio);
+            c.SendCwAsync("CQ CQ CQ CQ").Wait();
+            Wait(() => radio.Tx);
+            c.StopCwAsync().Wait();
+            Wait(() => !radio.Tx);
+        }
+
+        [Fact]
+        public void Dopo_la_nostra_trasmissione_il_PTT_a_mano_non_si_tocca()
+        {
+            var radio = new FakeFtdx10 { Ks = 60 };
+            using var c = Connect(radio);
+            var empty = new ManualResetEventSlim();
+            c.CwQueueEmpty += () => empty.Set();
+            c.SendCwAsync("E").Wait();
+            Assert.True(empty.Wait(5000));
+            radio.Tx = true;   // l'operatore trasmette col suo tasto
+            Wait(() => c.Trx);
+            Thread.Sleep(200);
+            Assert.True(radio.Tx);
+        }
+
+        [Fact]
+        public void Esc_nell_istante_del_PTT()
+        {
+            // Esc da un altro thread proprio mentre parte TX1: il PTT non deve restare premuto
+            for (int i = 0; i < 10; i++)
+            {
+                var radio = new FakeFtdx10 { Ks = 10 };
+                using var c = Connect(radio, new FakeKey());
+                c.SetCwMacrosDelayAsync(0).Wait();
+                System.Threading.Tasks.Task? esc = null;
+                radio.OnCommand = x =>
+                {
+                    if (x != "TX1" || esc != null) return;
+                    esc = System.Threading.Tasks.Task.Run(() => c.StopCwAsync());
+                    Thread.Sleep(30);
+                };
+                c.SendCwAsync("CQ CQ CQ").Wait();
+                Wait(() => esc != null);
+                esc!.Wait(3000);
+                Thread.Sleep(60);
+                Assert.False(radio.Tx);
+                Assert.False(c.Keying);
+            }
+        }
+
+        [Fact]
+        public void CAT_caduto_in_trasmissione_poi_ricezione()
+        {
+            var radio = new FakeFtdx10 { Ks = 5 };
+            using var c = new YaesuClient(() => radio, () => new FakeKey(), null, "TEST") { PollMs = 20, ReplyTimeout = TimeSpan.FromMilliseconds(200) };
+            c.Start();
+            Wait(() => c.Ready && c.CwMacrosSpeed > 0);
+            c.SetCwMacrosDelayAsync(0).Wait();
+            c.SendCwAsync("CQ CQ CQ").Wait();
+            Wait(() => radio.Tx);
+            radio.IgnoreRx = 1;       // il TX0 mandato alla caduta si perde
+            radio.Mute = true;
+            Wait(() => !c.Connected);
+            Assert.True(radio.Tx);
+            radio.Mute = false;
+            Wait(() => !radio.Tx, 6000);
+        }
+
+        [Fact]
+        public void Trasmissione_con_durata_massima()
+        {
+            var radio = new FakeFtdx10 { Ks = 5 };
+            using var c = Connect(radio, new FakeKey());
+            c.MaxTx = TimeSpan.FromMilliseconds(300);
+            c.SetCwMacrosDelayAsync(0).Wait();
+            c.SendCwAsync("CQ CQ CQ CQ CQ").Wait();
+            Wait(() => radio.Tx);
+            Wait(() => !radio.Tx);
+            Assert.False(c.Keying);
+        }
+
         // ---------------------------------------------------------------- SDR sul tap RF
 
         [Fact]
@@ -474,6 +582,7 @@ namespace HfSunSdr.Tests
             public int Split { get; set; } = OmniRigLink.PM_SPLITOFF;
             public int Tx { get; set; } = OmniRigLink.PM_RX;
             public int Pitch { get; set; } = 650;
+            public int Vfo { get; set; }
             public readonly List<string> Custom = new();
             public void SendCustomCommand(string command) { lock (Custom) Custom.Add(command); }
         }
@@ -520,6 +629,24 @@ namespace HfSunSdr.Tests
             c.SendCwAsync("TU").Wait();
             Assert.True(empty.Wait(5000));
             lock (rig.Custom) Assert.Contains("KM1TU};", rig.Custom);
+        }
+
+        [Fact]
+        public void OmniRig_VFO_in_primo_piano()
+        {
+            var rig = new FakeOmniRig();
+            using var c = new YaesuClient(() => new OmniRigLink(rig), null, null, "OmniRig Rig1") { PollMs = 20 };
+            c.Start();
+            Wait(() => c.Ready);
+            Assert.False(c.VfoBActive);
+            foreach (int b in new[] { OmniRigLink.PM_VFOB, OmniRigLink.PM_VFOBA, OmniRigLink.PM_VFOBB })
+            {
+                rig.Vfo = b;
+                Wait(() => c.VfoBActive && c.FreqA == 7_013_000);
+                rig.Vfo = OmniRigLink.PM_VFOAB;
+                Wait(() => !c.VfoBActive);
+            }
+            lock (rig.Custom) Assert.DoesNotContain("VS;", rig.Custom);   // la domanda non va grezza alla radio
         }
 
         [Fact]

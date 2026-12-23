@@ -22,8 +22,16 @@ namespace HfSunSdr.Spots
     {
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
-        private readonly List<NetworkStream> _clients = new();
+        private readonly List<Client> _clients = new();
         private readonly Dictionary<string, DateTime> _recent = new();
+
+        /// <summary>Un programma collegato: gli spot vanno in una coda sua, chi chiama <see cref="Spot"/> non aspetta mai la rete.</summary>
+        private sealed record Client(TcpClient Tcp, System.Threading.Channels.Channel<byte[]> Queue);
+        /// <summary>Spot in attesa per un programma che non legge; oltre, lo si scollega.</summary>
+        private const int MaxQueued = 200;
+        /// <summary>Quanto può durare un invio prima di scollegare il programma.</summary>
+        internal TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
         public string Spotter { get; set; }
         public int Port { get; }
         public TimeSpan Repeat { get; set; } = TimeSpan.FromMinutes(10);
@@ -58,6 +66,7 @@ namespace HfSunSdr.Spots
             using (c)
             {
                 var s = c.GetStream();
+                var me = new Client(c, System.Threading.Channels.Channel.CreateBounded<byte[]>(MaxQueued));
                 try
                 {
                     await Write(s, "HF-Sun-SDR CW skimmer\r\nPlease enter your call: ");
@@ -65,12 +74,29 @@ namespace HfSunSdr.Spots
                     // qualunque nominativo va bene; poi il programma riceve solo spot
                     await s.ReadAsync(buf, _cts.Token);
                     await Write(s, $"\r\nHello, {Spotter}-# CW skimmer here.\r\n{Spotter}-#>\r\n");
-                    lock (_clients) _clients.Add(s);
+                    lock (_clients) { if (_cts.IsCancellationRequested) return; _clients.Add(me); }
+                    _ = Task.Run(() => SendLoopAsync(me, s));
                     while (!_cts.IsCancellationRequested && await s.ReadAsync(buf, _cts.Token) > 0) { }
                 }
                 catch { }
-                lock (_clients) _clients.Remove(s);
+                lock (_clients) _clients.Remove(me);
+                me.Queue.Writer.TryComplete();
             }
+        }
+
+        private async Task SendLoopAsync(Client me, NetworkStream s)
+        {
+            try
+            {
+                await foreach (var line in me.Queue.Reader.ReadAllAsync(_cts.Token))
+                {
+                    using var t = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    t.CancelAfter(WriteTimeout);
+                    await s.WriteAsync(line, t.Token);
+                }
+            }
+            catch { }
+            me.Tcp.Dispose();   // non legge più o è caduto: finisce anche la lettura e il programma esce dall'elenco
         }
 
         private static Task Write(NetworkStream s, string text) => s.WriteAsync(Encoding.ASCII.GetBytes(text)).AsTask();
@@ -101,9 +127,9 @@ namespace HfSunSdr.Spots
                 }
             }
             byte[] line = Encoding.ASCII.GetBytes(Format(Spotter, hz, call, snrDb, wpm, cq, now) + "\r\n");
-            List<NetworkStream> list;
-            lock (_clients) list = new List<NetworkStream>(_clients);
-            foreach (var s in list) { try { s.Write(line); } catch { } }
+            lock (_clients)
+                foreach (var c in _clients)
+                    if (!c.Queue.Writer.TryWrite(line)) { try { c.Tcp.Dispose(); } catch { } }
             return true;
         }
 
@@ -111,7 +137,7 @@ namespace HfSunSdr.Spots
         {
             _cts.Cancel();
             try { _listener.Stop(); } catch { }
-            lock (_clients) foreach (var s in _clients) try { s.Dispose(); } catch { }
+            lock (_clients) foreach (var c in _clients) try { c.Tcp.Dispose(); } catch { }
         }
     }
 }
