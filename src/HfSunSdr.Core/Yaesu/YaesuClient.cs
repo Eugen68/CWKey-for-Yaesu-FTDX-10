@@ -232,7 +232,7 @@ namespace HfSunSdr.Yaesu
                         Send(++n % 5 == 0 ? "VS;FA;FB;MD0;TX;ST;KS;KP;XT;" : "VS;FA;FB;MD0;TX;");
                         if (n % 25 == 0 && Device.Length == 0) Send("ID;");
                         if (n % 25 == 0 && Interlocked.CompareExchange(ref _iqChecking, 1, 0) == 0)
-                            _ = Task.Run(() => { try { CheckIq(); } finally { Interlocked.Exchange(ref _iqChecking, 0); } });
+                            _ = Task.Run(() => { try { CheckAudio(); CheckIq(); } catch (Exception ex) { Report("Audio/IQ", ex); } finally { Interlocked.Exchange(ref _iqChecking, 0); } });
                     }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -247,42 +247,111 @@ namespace HfSunSdr.Yaesu
             }
         }
 
+        private string _keyError = "";
+
         private void OpenKeyLine()
         {
             if (_openKey == null) return;
             try
             {
                 _key = _openKey();
+                _keyError = "";
                 Write(Lang.T("CW manipolato con DTR/RTS (sulla radio: PC KEYING)", "CW keyed with DTR/RTS (on the radio: PC KEYING)"));
             }
             catch (Exception ex)
             {
                 _key = null;
-                Write(Lang.T($"Porta di manipolazione non aperta ({ex.Message}): uso il keyer della radio", $"Keying port not opened ({ex.Message}): using the radio keyer"));
+                // con la radio spenta si riprova ogni pochi secondi: lo stesso errore si scrive una volta sola
+                string m = Lang.T($"Porta di manipolazione non aperta ({ex.Message}): uso il keyer della radio", $"Keying port not opened ({ex.Message}): using the radio keyer");
+                if (m != _keyError) { _keyError = m; Write(m); }
             }
         }
+
+        private readonly object _audioLock = new();
+        private string _audioError = "";
+        private long _lastAudioTicks;
+        private volatile bool _audioStalled;
+        /// <summary>Senza campioni dalla scheda audio per questo tempo, la si riapre.</summary>
+        internal TimeSpan AudioTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
         private void OpenAudio()
         {
             if (_openAudio == null) return;
-            try
+            lock (_audioLock)
             {
-                var a = _openAudio();
-                if (a == null) { Write(Lang.T("Nessuna scheda audio della radio trovata: niente decodifica", "No radio sound card found: no decoding")); return; }
-                a.Samples += OnAudio;
-                a.Start();
-                _audio = a;
-                Write(Lang.T($"Audio da «{a.Name}»", $"Audio from \"{a.Name}\""));
+                if (_audio != null || !Connected) return;
+                IAudioSource? a = null;
+                try
+                {
+                    a = _openAudio();
+                    if (a == null) { AudioError(Lang.T("Nessuna scheda audio della radio trovata: niente decodifica (riprovo ogni 5 s)", "No radio sound card found: no decoding (retrying every 5 s)")); return; }
+                    a.Samples += OnAudio;
+                    a.Start();
+                    Interlocked.Exchange(ref _lastAudioTicks, Environment.TickCount64);
+                    _audio = a;
+                    _audioError = "";
+                    // riaperta perché muta: lo si dice quando il suono torna davvero
+                    if (!_audioStalled) Write(Lang.T($"Audio da «{a.Name}»", $"Audio from \"{a.Name}\""));
+                }
+                catch (Exception ex)
+                {
+                    if (a != null) DropAudio(a);
+                    AudioError(Lang.T($"Scheda audio non aperta: {ex.Message} (riprovo ogni 5 s)", $"Sound card not opened: {ex.Message} (retrying every 5 s)"));
+                }
             }
-            catch (Exception ex)
+        }
+
+        /// <summary>Lo stesso errore a ogni nuovo tentativo si scrive una volta sola.</summary>
+        private void AudioError(string m)
+        {
+            if (m == _audioError) return;
+            _audioError = m;
+            Write(m);
+        }
+
+        private void DropAudio(IAudioSource a)
+        {
+            a.Samples -= OnAudio;
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+
+        private void CloseAudio()
+        {
+            lock (_audioLock)
             {
-                _audio = null;
-                Write(Lang.T($"Scheda audio non aperta: {ex.Message}", $"Sound card not opened: {ex.Message}"));
+                var a = _audio; _audio = null;
+                if (a != null) DropAudio(a);
             }
+        }
+
+        /// <summary>
+        /// Ogni 5 s, con la radio collegata: la scheda audio che manca (USB della radio comparsa dopo) si cerca di nuovo;
+        /// se è aperta ma non manda più campioni (USB staccata e riattaccata) la si chiude e si riapre.
+        /// </summary>
+        private void CheckAudio()
+        {
+            if (_openAudio == null || !Connected) return;
+            if (_audio != null)
+            {
+                if (Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) <= AudioTimeout.TotalMilliseconds) return;
+                if (!_audioStalled)
+                {
+                    _audioStalled = true;
+                    Write(Lang.T("La scheda audio della radio non manda più suono: la riapro", "The radio sound card stopped sending sound: reopening it"));
+                }
+                CloseAudio();
+            }
+            OpenAudio();
         }
 
         private void OnAudio(float[] x, int n, int rate)
         {
+            Interlocked.Exchange(ref _lastAudioTicks, Environment.TickCount64);
+            if (_audioStalled)
+            {
+                _audioStalled = false;
+                Write(Lang.T("Il suono della radio è tornato", "The radio sound is back"));
+            }
             try { RxAudio?.Invoke(x, n, rate); } catch (Exception ex) { Report(Lang.T("Decodificatore", "Decoder"), ex); }
         }
 
@@ -295,9 +364,8 @@ namespace HfSunSdr.Yaesu
             if (l != null) { l.Received -= OnData; try { l.Dispose(); } catch { } }
             var k = _key; _key = null;
             try { k?.Dispose(); } catch { }
-            var a = _audio; _audio = null;
-            if (a != null) { a.Samples -= OnAudio; try { a.Stop(); a.Dispose(); } catch { } }
-            CloseIq();
+            CloseAudio();
+            CloseIqNoWait();
             lock (_rxLock) _rxBuf.Clear();
             if (wasReady) Status = Lang.T("CAT non collegato", "CAT not connected");
             Changed();
@@ -520,9 +588,24 @@ namespace HfSunSdr.Yaesu
                 if (!_iqNoted) { _iqNoted = true; Write(Lang.T("Il FTDX10 non manda IQ al PC: per lo skimmer scegli in ⚙ la scheda IQ dell'SDR sul tap RF", "The FTDX10 sends no IQ to the PC: for the skimmer choose the IQ sound card of the SDR on the RF tap in ⚙")); }
                 return Task.CompletedTask;
             }
+            _iqRate = rate;
             _iqWanted = true;
-            if (_iq == null || rate != _iqRate) { _iqRate = rate; if (Connected) { CloseIq(); OpenIq(); } }
-            return Task.CompletedTask;
+            return Task.Run(ApplyIq);   // aprire l'SDR può durare secondi: la finestra non aspetta
+        }
+
+        /// <summary>
+        /// Porta l'SDR allo stato voluto adesso (aperto alla frequenza chiesta, o chiuso). Guarda sempre l'ultima
+        /// richiesta, quindi con più clic di seguito non conta l'ordine in cui partono i lavori.
+        /// </summary>
+        private void ApplyIq()
+        {
+            lock (_iqOpenLock)
+            {
+                if (!_iqWanted) { CloseIqLocked(); return; }
+                if (_iq != null && _iqOpenRate == _iqRate) return;
+                CloseIqLocked();
+                OpenIqLocked();
+            }
         }
 
         private volatile bool _iqSuspended;
@@ -547,8 +630,7 @@ namespace HfSunSdr.Yaesu
         public Task<bool> StopIqAsync()
         {
             _iqWanted = false;
-            CloseIq();
-            return Task.FromResult(true);
+            return Task.Run(() => { ApplyIq(); return true; });
         }
 
         private void OpenIq()
@@ -558,16 +640,22 @@ namespace HfSunSdr.Yaesu
 
         private void OpenIqLocked()
         {
-            if (_openIq == null || _iq != null || !Connected || _iqSuspended) return;
+            if (IqNotNow || _openIq == null || _iq != null) return;
+            IIqSource? q = null;
             try
             {
-                var q = _openIq(_iqRate > 0 ? _iqRate : 96000);
+                int rate = _iqRate;
+                q = _openIq(rate > 0 ? rate : 96000);
                 if (q == null) { Write(Lang.T("Scheda IQ dell'SDR non trovata", "SDR IQ sound card not found")); return; }
                 q.Iq += OnIqSamples;
                 if (q is ITunableIqSource tq)
                 {
                     if (FreqA > 0) tq.Tune(FollowCenter(0, FreqA, tq.SampleRate));
                     q.Start();
+                    if (IqNotNow) { DropIq(q); return; }
+                    _iqOpenRate = rate;
+                    Interlocked.Exchange(ref _lastIqTicks, Environment.TickCount64);
+                    _iqError = "";
                     _iq = q;
                     // la risposta a FA; può arrivare mentre il ricevitore si avvia (_iq ancora null): si riaccorda ora
                     FollowRadio();
@@ -575,12 +663,15 @@ namespace HfSunSdr.Yaesu
                     return;
                 }
                 q.Start();
+                if (IqNotNow) { DropIq(q); return; }
+                _iqOpenRate = rate;
                 _iq = q;
                 Write(Lang.T($"IQ dell'SDR da «{q.Name}», centro {(SdrCenterHz > 0 ? (SdrCenterHz / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) + " kHz" : "= VFO A")}",
                              $"SDR IQ from \"{q.Name}\", centre {(SdrCenterHz > 0 ? (SdrCenterHz / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) + " kHz" : "= VFO A")}"));
             }
             catch (Exception ex)
             {
+                if (q != null && _iq != q) DropIq(q);   // aperto a metà: non resta occupato
                 // lo stesso errore a ogni nuovo tentativo (ogni 5 s) si scrive una volta sola
                 string m = Lang.T($"Scheda IQ non aperta: {ex.Message} (riprovo ogni 5 s)", $"IQ sound card not opened: {ex.Message} (retrying every 5 s)");
                 if (m != _iqError) { _iqError = m; Write(m); }
@@ -590,6 +681,16 @@ namespace HfSunSdr.Yaesu
             Interlocked.Exchange(ref _lastIqTicks, Environment.TickCount64);
         }
 
+        /// <summary>L'SDR adesso non serve: skimmer spento, radio scollegata o PC in sospensione (può cambiare mentre si apre).</summary>
+        private bool IqNotNow => !_iqWanted || !Connected || _iqSuspended;
+
+        private void DropIq(IIqSource q)
+        {
+            q.Iq -= OnIqSamples;
+            try { q.Stop(); q.Dispose(); } catch { }
+        }
+
+        private int _iqOpenRate;
         private string _iqError = "";
         private int _iqChecking;
         private readonly object _iqOpenLock = new();
@@ -620,8 +721,17 @@ namespace HfSunSdr.Yaesu
         {
             var q = _iq; _iq = null;
             if (q == null) return;
-            q.Iq -= OnIqSamples;
-            try { q.Stop(); q.Dispose(); } catch { }
+            DropIq(q);
+        }
+
+        /// <summary>
+        /// Chiusura del collegamento: se l'SDR si sta ancora aprendo (la ricerca in rete può durare molti secondi) non si
+        /// aspetta: chi lo apre vede che non serve più e lo chiude da sé.
+        /// </summary>
+        private void CloseIqNoWait()
+        {
+            if (!Monitor.TryEnter(_iqOpenLock, 300)) return;
+            try { CloseIqLocked(); } finally { Monitor.Exit(_iqOpenLock); }
         }
 
         private bool _outsideNoted;

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using HfSunSdr.Rig;
 using HfSunSdr.Yaesu;
 using Xunit;
@@ -484,6 +485,139 @@ namespace HfSunSdr.Tests
             lock (got) Assert.Equal((512, 96000, 14_039_850L), got.Single());
             c.StopIqAsync().Wait();
             Assert.True(iq.Disposed);
+        }
+
+        /// <summary>SDR lento ad aprirsi (ricerca in rete, servizio fermo): lo apre il test quando vuole.</summary>
+        private sealed class SlowIq : IIqSource
+        {
+            public readonly ManualResetEventSlim Go = new(), Opening = new();
+            public volatile bool Running, Disposed;
+            public event Action<float[], int, int>? Iq { add { } remove { } }
+            public string Name => "SLOW";
+            public void Start() { Opening.Set(); Go.Wait(10_000); Running = true; }
+            public void Stop() => Running = false;
+            public void Dispose() => Disposed = true;
+        }
+
+        [Fact]
+        public void SDR_lento_non_blocca_chi_chiama()
+        {
+            using var c = Connect(new FakeFtdx10());
+            var iq = new SlowIq();
+            c.UseSdr(_ => iq, 14_040_000, 0);
+            var sw = Stopwatch.StartNew();
+            var start = c.StartIqAsync(96000);
+            Assert.True(iq.Opening.Wait(3000));
+            var stop = c.StopIqAsync();      // ripensamento mentre si apre
+            Assert.True(sw.ElapsedMilliseconds < 2000);
+            Assert.False(start.IsCompleted);
+            iq.Go.Set();
+            Assert.True(Task.WaitAll(new Task[] { start, stop }, 3000));
+            Assert.True(iq.Disposed);        // non resta aperto
+            Assert.Equal("", c.IqName);
+        }
+
+        [Fact]
+        public void Scollegare_non_aspetta_un_SDR_che_si_sta_aprendo()
+        {
+            var c = Connect(new FakeFtdx10());
+            var iq = new SlowIq();
+            c.UseSdr(_ => iq, 14_040_000, 0);
+            var start = c.StartIqAsync(96000);
+            Assert.True(iq.Opening.Wait(3000));
+            var sw = Stopwatch.StartNew();
+            c.Dispose();
+            Assert.True(sw.ElapsedMilliseconds < 3000, $"{sw.ElapsedMilliseconds} ms");
+            iq.Go.Set();
+            Assert.True(start.Wait(3000));
+            Assert.True(iq.Disposed);
+        }
+
+        [Fact]
+        public void Acceso_spento_acceso_resta_acceso()
+        {
+            using var c = Connect(new FakeFtdx10());
+            var all = new List<FakeIq>();
+            c.UseSdr(r => { var q = new FakeIq { Rate = r }; lock (all) all.Add(q); return q; }, 14_040_000, 0);
+            for (int i = 0; i < 20; i++)
+            {
+                Task.WaitAll(c.StartIqAsync(96000), c.StopIqAsync(), c.StartIqAsync(i % 2 == 0 ? 192000 : 48000));
+                Assert.NotEqual("", c.IqName);
+                lock (all) { var on = Assert.Single(all, q => q.Running && !q.Disposed); Assert.Equal(i % 2 == 0 ? 192000 : 48000, on.Rate); }
+            }
+        }
+
+        [Fact]
+        public void Porta_di_manipolazione_mancante_scritta_una_volta_sola()
+        {
+            int tries = 0;
+            var log = new List<string>();
+            // la radio non risponde mai: il collegamento cade e si riprova
+            using var c = new YaesuClient(() => new MuteCat(), () => { Interlocked.Increment(ref tries); throw new System.IO.FileNotFoundException("COM5"); }, null, "TEST")
+            { PollMs = 10, ReplyTimeout = TimeSpan.FromMilliseconds(50) };
+            c.Log += l => { lock (log) log.Add(l); };
+            c.Start();
+            Wait(() => Volatile.Read(ref tries) >= 2, 8000);
+            Thread.Sleep(100);
+            lock (log) Assert.Single(log, l => l.Contains("COM5"));
+        }
+
+        private sealed class MuteCat : ICatLink
+        {
+            public event Action<string>? Received { add { } remove { } }
+            public string NoReplyHint => "";
+            public void Write(string s) { }
+            public void Dispose() { }
+        }
+
+        private sealed class FakeAudio : IAudioSource
+        {
+            public event Action<float[], int, int>? Samples;
+            public string Name => "USB AUDIO  CODEC";
+            public volatile bool Running, Disposed;
+            public void Start() => Running = true;
+            public void Stop() => Running = false;
+            public void Dispose() => Disposed = true;
+            public void Push() => Samples?.Invoke(new float[64], 64, 48000);
+        }
+
+        [Fact]
+        public void Scheda_audio_comparsa_dopo_si_trova_da_sola()
+        {
+            FakeAudio? card = null;
+            int tries = 0;
+            var log = new List<string>();
+            using var c = new YaesuClient(() => new FakeFtdx10(), null, () => { Interlocked.Increment(ref tries); return card; }, "TEST") { PollMs = 10 };
+            c.Log += l => { lock (log) log.Add(l); };
+            c.Start();
+            Wait(() => Volatile.Read(ref tries) >= 3);
+            lock (log) Assert.Single(log, l => l.Contains("scheda audio") || l.Contains("sound card"));   // detto una volta sola
+            card = new FakeAudio();
+            Wait(() => c.AudioName.Length > 0);
+            Assert.True(card.Running);
+        }
+
+        [Fact]
+        public void Scheda_audio_muta_si_riapre()
+        {
+            var all = new List<FakeAudio>();
+            using var c = new YaesuClient(() => new FakeFtdx10(), null, () => { var a = new FakeAudio(); lock (all) all.Add(a); return a; }, "TEST")
+            { PollMs = 10, AudioTimeout = TimeSpan.FromMilliseconds(600) };
+            int got = 0;
+            c.RxAudio += (_, _, _) => Interlocked.Increment(ref got);
+            c.Start();
+            Wait(() => c.AudioName.Length > 0);
+            FakeAudio first; lock (all) first = all[0];
+            // finché manda suono resta aperta
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 1300) { first.Push(); Thread.Sleep(10); }
+            Assert.False(first.Disposed);
+            // USB staccata: niente più campioni
+            Wait(() => { lock (all) return all.Count >= 2 && all[1].Running; });
+            Assert.True(first.Disposed);
+            int before = got;
+            lock (all) all[^1].Push();
+            Assert.Equal(before + 1, got);
         }
 
         [Fact]

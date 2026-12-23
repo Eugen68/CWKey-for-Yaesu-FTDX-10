@@ -33,6 +33,7 @@ namespace HfSunSdr.App
         public static List<(int index, string name)> Outputs()
         {
             var list = new List<(int, string)>();
+            lock (SoundCard.InitLock)
             try
             {
                 SoundCard.Inputs();   // inizializza PortAudio una volta sola
@@ -55,7 +56,9 @@ namespace HfSunSdr.App
         }
 
         /// <summary>Apre l'uscita che contiene <paramref name="wanted"/> nel nome (vuoto: quella di Windows) e comincia a suonare.</summary>
-        public static SoundOut Open(string wanted, AudioRing ring)
+        public static SoundOut Open(string wanted, AudioRing ring) { lock (SoundCard.InitLock) return OpenLocked(wanted, ring); }
+
+        private static SoundOut OpenLocked(string wanted, AudioRing ring)
         {
             var outs = Outputs();
             int dev = -1;
@@ -102,9 +105,10 @@ namespace HfSunSdr.App
         public void Dispose()
         {
             try { _stream?.Stop(); } catch { }
-            if (_stream != null) SoundCard.StreamClosed();
-            try { _stream?.Dispose(); } catch { }
-            _stream = null;
+            var s = _stream; _stream = null;
+            if (s == null) return;
+            try { s.Dispose(); } catch { }
+            SoundCard.StreamClosed();
         }
     }
 }

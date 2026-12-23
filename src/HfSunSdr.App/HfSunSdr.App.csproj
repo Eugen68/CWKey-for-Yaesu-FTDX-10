@@ -34,6 +34,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.2.3" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.3" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.3" />
+    <!-- usata da Avalonia solo su Linux: la 0.20.0 ha una falla nota (GHSA-xrw6-gwf8-vvr9) -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
   </ItemGroup>
   <!-- radio MB1: porta CAT Kenwood sulle COM del retro dell'MB1 (per l'amplificatore) -->
   <ItemGroup>

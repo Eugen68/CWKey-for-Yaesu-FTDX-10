@@ -359,6 +359,7 @@ namespace HfSunSdr.App
             HfSunSdr.Brand.Icom = Settings.IsIcom;
             HfSunSdr.Brand.Yaesu = Settings.IsYaesu;
             string audioName = Settings.YaesuAudio;
+            SoundCard.OutputPauser = WithOutputPaused;
             IRadio t = Settings.IsYaesu
                 ? (Settings.YaesuCatVia is 1 or 2
                     ? HfSunSdr.Yaesu.YaesuClient.ViaOmniRig(Settings.YaesuCatVia, Settings.YaesuKeyPort, Settings.YaesuKeyRts, () => SoundCard.Open(audioName), (HfSunSdr.Yaesu.PttMode)Math.Clamp(Settings.YaesuPtt, 0, 3))
@@ -879,7 +880,32 @@ namespace HfSunSdr.App
         public string? SdrAudioDevice => _soundOut?.Name;
 
         /// <summary>Comincia a suonare la stazione seguita; restituisce un errore da mostrare o null.</summary>
-        public string? StartSdrAudio()
+        public string? StartSdrAudio() { lock (_soundOutLock) return StartSdrAudioLocked(); }
+
+        private readonly object _soundOutLock = new();
+
+        /// <summary>
+        /// Chiude per un attimo l'uscita (se suona), esegue <paramref name="work"/> e la riapre: PortAudio può rileggere
+        /// l'elenco delle schede solo senza flussi aperti.
+        /// </summary>
+        private void WithOutputPaused(Action work)
+        {
+            lock (_soundOutLock)
+            {
+                bool playing = _soundOut != null;
+                var so = _soundOut; _soundOut = null;
+                so?.Dispose();
+                try { work(); }
+                finally
+                {
+                    if (playing)
+                        try { _soundOut = SoundOut.Open(_soundOutWanted ?? "", _audioRing); }
+                        catch (Exception ex) { Note(Lang.T($"Suono dall'SDR non riaperto: {ex.Message}", $"SDR sound not reopened: {ex.Message}")); }
+                }
+            }
+        }
+
+        private string? StartSdrAudioLocked()
         {
             if (!Settings.SdrAudioOn) { StopSdrAudio(); return null; }
             // già acceso sulla stessa uscita: si cambia solo stazione (filtri e AGC da capo, niente da riaprire)
@@ -903,10 +929,13 @@ namespace HfSunSdr.App
 
         public void StopSdrAudio()
         {
-            _sdrAudio = null;
-            var so = _soundOut; _soundOut = null;
-            so?.Dispose();
-            _audioRing.Clear();
+            lock (_soundOutLock)
+            {
+                _sdrAudio = null;
+                var so = _soundOut; _soundOut = null;
+                so?.Dispose();
+                _audioRing.Clear();
+            }
         }
 
         private volatile int _listenId;
@@ -974,7 +1003,7 @@ namespace HfSunSdr.App
             SkimmerOn = on;
             if (Tci == null) return;
             if (on) await Tci.StartIqAsync(Settings.IqRate);
-            else { await Tci.StopIqAsync(); Skimmer = null; }
+            else { await Tci.StopIqAsync(); if (!SkimmerOn) Skimmer = null; }   // riacceso nel frattempo: resta
         }
 
         /// <summary>Radio MB1: porta CAT Kenwood aperta (null se spenta o non aperta).</summary>

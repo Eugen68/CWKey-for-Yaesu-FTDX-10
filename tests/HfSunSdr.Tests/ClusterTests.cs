@@ -44,6 +44,17 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void Connessione_controllata_dal_sistema()
+        {
+            using var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            ClusterClient.KeepAlive(s);
+            Assert.NotEqual(0, (int)s.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive)!);
+            Assert.Equal(60, (int)s.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime)!);
+            Assert.Equal(10, (int)s.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval)!);
+            Assert.Equal(3, (int)s.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount)!);
+        }
+
+        [Fact]
         public async Task Login_e_spot_da_un_server_telnet()
         {
             var srv = new TcpListener(IPAddress.Loopback, 0);

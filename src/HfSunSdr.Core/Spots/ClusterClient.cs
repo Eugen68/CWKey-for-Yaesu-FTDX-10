@@ -97,6 +97,7 @@ namespace HfSunSdr.Spots
                         t.CancelAfter(TimeSpan.FromSeconds(8));
                         await tcp.ConnectAsync(Host, Port, t.Token);
                     }
+                    KeepAlive(tcp.Client);
                     Connected = true;
                     Status = $"collegato a {Host}:{Port}";
                     using var stream = tcp.GetStream();
@@ -135,6 +136,23 @@ namespace HfSunSdr.Spots
                 try { await Task.Delay(10000, ct); } catch { break; }
             }
             Connected = false;
+        }
+
+        /// <summary>
+        /// Un cluster può tacere a lungo, quindi il silenzio non dice niente: è il sistema a controllare ogni tanto che
+        /// l'altro capo ci sia ancora. Rete caduta senza chiusura: la lettura finisce in circa un minuto e mezzo e ci si
+        /// ricollega, invece di aspettare per sempre.
+        /// </summary>
+        internal static void KeepAlive(Socket s)
+        {
+            try
+            {
+                s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 60);
+                s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10);
+                s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+            }
+            catch (Exception) { }   // sistemi vecchi: resta il controllo con i tempi di serie
+            try { s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch (Exception) { }
         }
 
         private async Task SendLogin(NetworkStream s, CancellationToken ct)

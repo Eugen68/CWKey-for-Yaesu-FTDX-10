@@ -20,7 +20,7 @@ namespace HfSunSdr.App
         /// <summary>Nome con cui il FTDX10 (e le altre Yaesu recenti) si presenta al PC.</summary>
         public const string YaesuCodec = "USB Audio CODEC";
 
-        private static readonly object InitLock = new();
+        internal static readonly object InitLock = new();
         private static bool _init;
         /// <summary>Flussi PortAudio aperti (ingressi e uscite): con flussi aperti l'elenco non si può rileggere.</summary>
         private static int _openStreams;
@@ -39,10 +39,67 @@ namespace HfSunSdr.App
                 if (!_init || Volatile.Read(ref _openStreams) > 0) return false;
                 try { PortAudio.Terminate(); } catch { }
                 _init = false;
+                _listed = DeviceList();
                 PortAudio.Initialize();
                 _init = true;
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Esegue un lavoro con l'uscita audio del programma chiusa per un attimo (lo dà il motore): serve per rileggere
+        /// l'elenco mentre si ascolta l'SDR.
+        /// </summary>
+        internal static Action<Action>? OutputPauser;
+
+        private static string? _listed, _forced;
+        private static bool _openFailed;
+
+        /// <summary>
+        /// La scheda manca o non si apre: si rilegge l'elenco solo se può servire, cioè se Windows ha adesso schede
+        /// diverse da quelle lette, o al primo errore di apertura. L'uscita si interrompe al più una volta per ogni
+        /// cambiamento, non a ogni tentativo. Si chiama senza <see cref="InitLock"/> preso.
+        /// </summary>
+        private static bool Refresh(bool openError)
+        {
+            string? now = DeviceList();
+            bool changed = now == null || now != _listed;
+            bool firstError = openError && !_openFailed;
+            if (openError) _openFailed = true;
+            if (!changed && !firstError) return false;
+            if (Rescan()) return true;
+            if (now == null || OutputPauser is not { } pause || (now == _forced && !firstError)) return false;
+            _forced = now;
+            bool done = false;
+            pause(() => done = Rescan());
+            return done;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WaveInCaps
+        {
+            public ushort Mid, Pid; public uint Version;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name;
+            public uint Formats; public ushort Channels, Reserved;
+        }
+
+        [DllImport("winmm.dll")] private static extern uint waveInGetNumDevs();
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode, EntryPoint = "waveInGetDevCapsW")]
+        private static extern uint waveInGetDevCaps(UIntPtr id, out WaveInCaps caps, uint size);
+
+        /// <summary>Gli ingressi che Windows ha in questo momento (PortAudio ricorda quelli dell'avvio); null su altri sistemi.</summary>
+        private static string? DeviceList()
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            try
+            {
+                var names = new List<string>();
+                uint n = waveInGetNumDevs();
+                for (uint i = 0; i < n; i++)
+                    names.Add(waveInGetDevCaps(i, out var c, (uint)Marshal.SizeOf<WaveInCaps>()) == 0 ? c.Name : "?");
+                return string.Join('\n', names);
+            }
+            catch { return null; }
         }
 
         private readonly int _device;
@@ -71,6 +128,7 @@ namespace HfSunSdr.App
             lock (InitLock)
             {
                 if (_init) return;
+                _listed = DeviceList();
                 PortAudio.Initialize();
                 _init = true;
             }
@@ -80,6 +138,7 @@ namespace HfSunSdr.App
         public static List<(int index, string name)> Inputs()
         {
             var list = new List<(int, string)>();
+            lock (InitLock)
             try
             {
                 Init();
@@ -107,11 +166,33 @@ namespace HfSunSdr.App
         /// </summary>
         public static SoundCard? Open(string wanted)
         {
-            Init();
             string key = string.IsNullOrWhiteSpace(wanted) ? YaesuCodec : wanted.Trim();
+            return WithRefresh(() => OpenMono(key));
+        }
+
+        /// <summary>
+        /// Apre; se la scheda non c'è o non si apre, forse è comparsa (o è stata riattaccata) dopo l'avvio: si rilegge
+        /// l'elenco e si riprova una volta.
+        /// </summary>
+        private static SoundCard? WithRefresh(Func<SoundCard?> open)
+        {
+            SoundCard? sc = null;
+            Exception? err = null;
+            try { lock (InitLock) sc = open(); } catch (Exception ex) { err = ex; }
+            if (sc == null && Refresh(err != null))
+            {
+                err = null;
+                try { lock (InitLock) sc = open(); } catch (Exception ex) { err = ex; }
+            }
+            if (err != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(err).Throw();
+            if (sc != null) _openFailed = false;
+            return sc;
+        }
+
+        private static SoundCard? OpenMono(string key)
+        {
+            Init();
             int found = Find(key);
-            // non c'è: forse è comparsa dopo l'avvio (radio accesa dopo il programma); si rilegge l'elenco e si riprova
-            if (found < 0 && Rescan()) found = Find(key);
             if (found < 0) return null;
             var info = PortAudio.GetDeviceInfo(found);
             int ch = Math.Clamp(info.maxInputChannels, 1, 2);
@@ -147,8 +228,13 @@ namespace HfSunSdr.App
         public static SoundCard? OpenIq(string wanted, int rate)
         {
             if (string.IsNullOrWhiteSpace(wanted)) return null;
+            return WithRefresh(() => OpenStereo(wanted.Trim(), rate));
+        }
+
+        private static SoundCard? OpenStereo(string key, int rate)
+        {
             Init();
-            int found = Find(wanted.Trim());
+            int found = Find(key);
             if (found < 0) return null;
             var info = PortAudio.GetDeviceInfo(found);
             if (info.maxInputChannels < 2) throw new InvalidOperationException(Lang.T($"«{info.name}» non è stereo: per l'IQ servono due canali", $"\"{info.name}\" is not stereo: IQ needs two channels"));
@@ -204,9 +290,10 @@ namespace HfSunSdr.App
         public void Dispose()
         {
             Stop();
-            if (_stream != null) StreamClosed();
-            try { _stream?.Dispose(); } catch { }
-            _stream = null;
+            var s = _stream; _stream = null;
+            if (s == null) return;
+            try { s.Dispose(); } catch { }
+            StreamClosed();   // solo adesso si può rileggere l'elenco
         }
     }
 }

@@ -9,6 +9,8 @@
     <InternalsVisibleTo Include="HfSunSdr.Tests" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+    <!-- SQLite aggiornato: quella che Microsoft.Data.Sqlite porta con sé (2.1.6) ha una falla nota (GHSA-2m69-gcr7-jv3q) -->
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
     <!-- CAT e manipolazione DTR/RTS delle radio Yaesu (FTDX10) sul cavo USB -->
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
     <!-- nomi delle porte COM su Windows (Enhanced / Standard del FTDX10) -->
