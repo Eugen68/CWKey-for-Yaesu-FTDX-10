@@ -65,6 +65,8 @@ namespace HfSunSdr.Spots
         {
             using (c)
             {
+                // buffer del sistema limitato (Linux altrimenti lo allarga fino a megabyte): chi non legge si nota presto
+                c.SendBufferSize = 64 * 1024;
                 var s = c.GetStream();
                 var me = new Client(c, System.Threading.Channels.Channel.CreateBounded<byte[]>(MaxQueued));
                 try
