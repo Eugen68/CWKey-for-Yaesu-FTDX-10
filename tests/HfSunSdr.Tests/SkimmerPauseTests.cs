@@ -49,6 +49,40 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void Senza_piu_DeepCw_il_testo_va_avanti_e_poi_torna()
+        {
+            const int rate = 48000;
+            var iq = new float[rate * 60 * 2];
+            var syn = new MorseSynth { SampleRate = rate, Wpm = 26, Amplitude = 0.1, Seed = 3, LeadInMs = 300 };
+            syn.AddToIq(iq, "CQ DE YO9VA YO9VA K", 2500, 0);
+            syn.AddToIq(iq, "CQ DE DL1ABC DL1ABC K", 2500, 20_000);
+            syn.AddToIq(iq, "CQ DE OK1RR OK1RR K", 2500, 40_000);
+            MorseSynth.AddNoise(iq, rate, 0.1, 15);
+            var sk = new Skimmer(rate) { CenterHz = 14_025_000, DeepModel = DeepCwModel.TryLoad()!, MaxDeepChannels = 4, PauseAfterSeconds = 60 };
+            var shown = new System.Text.StringBuilder();
+            sk.ShownText += (c, x) => { if (Math.Abs(c.OffsetHz - 2500) < 60) shown.Append(x); };
+            Feed(sk, iq, 0, 18);
+            var ch = Assert.Single(sk.Channels, c => Math.Abs(c.OffsetHz - 2500) < 60);
+            Assert.NotNull(ch.DeepStream);
+            Assert.Contains("YO9VA", ch.Text);
+
+            sk.MaxDeepChannels = 0;       // il PC non tiene il passo
+            Feed(sk, iq, 18, 38);
+            _out.WriteLine(ch.Text);
+            Assert.False(ch.HasDeep);
+            Assert.Null(ch.DeepStream);   // il nominativo si legge dal testo, non dal flusso fermo
+            Assert.Contains("DL1ABC", ch.Text);
+
+            sk.MaxDeepChannels = 4;
+            Feed(sk, iq, 38, 60);
+            _out.WriteLine(ch.Text);
+            Assert.NotNull(ch.DeepStream);
+            Assert.Contains("OK1RR OK1RR", ch.Text);
+            Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(ch.Text, "DE OK1RR").Count);   // non letto due volte
+            Assert.Contains("DL1ABC", shown.ToString());
+        }
+
+        [Fact]
         public void Uno_skimmer_nuovo_non_riusa_i_numeri()
         {
             const int rate = 48000;

@@ -83,6 +83,17 @@ namespace HfSunSdr.Morse
         }
 
         private static bool IsRunWord(string w) => w is "CQ" or "TEST" or "QRZ" or "UP" or "QRZ?" or "SOTA" or "POTA" or "WWFF" or "IOTA";
+        /// <summary>Prima di «DE» (posto <paramref name="de"/>) c'è un CQ, con in mezzo solo parole di chiamata («CQ DX DX NA/CA DE»).</summary>
+        private static bool CqBefore(List<string> words, int de)
+        {
+            for (int k = de - 1; k >= 0 && k >= de - 7; k--)
+            {
+                if (words[k] == "CQ") return true;
+                if (!(words[k] is "DX" or "NA" or "SA" or "EU" or "AS" or "AF" or "OC" or "JA" or "USA" or "CALL" or "PSE") && words[k].IndexOf('/') < 0) return false;
+                if (CallReader.LooksLikeCall(words[k])) return false;
+            }
+            return false;
+        }
         /// <summary>Parole dopo le quali chi fa run aspetta: il nominativo che segue è di chi chiama (QRZ? ED5T), non di chi fa run.</summary>
         private static bool IsInvite(string w) => w is "QRZ" or "QRZ?" or "UP";
         /// <summary>Parole che chi fa run manda subito dopo il nominativo del corrispondente (ED5T ?, ED5T GM 5NN, ED5T R).</summary>
@@ -104,6 +115,7 @@ namespace HfSunSdr.Morse
             {
                 string w = words[i];
                 if (Skip(w)) continue;
+                if (CallContext.IsReport(w, i > 0 ? words[i - 1] : "", i + 1 < words.Count ? words[i + 1] : "")) continue;
                 string? call;
                 try { call = normalize(w); }
                 catch (Exception) { continue; }
@@ -113,6 +125,8 @@ namespace HfSunSdr.Morse
                 bool cq = false;
                 for (int k = Math.Max(0, i - 2); k <= Math.Min(words.Count - 1, i + 2) && !cq; k++)
                     cq = IsRunWord(words[k]) && !(k < i && IsInvite(words[k]) && !(k == i - 2 && words[i - 1] == "DE"));
+                // «CQ CQ DX DX NA/CA DE X X»: fra CQ e DE ci sono altre parole
+                if (!cq && (prev == "DE" && CqBefore(words, i - 1) || i >= 2 && words[i - 2] == "DE" && CqBefore(words, i - 2))) cq = true;
                 int score = 1;
                 if (prev == "DE") score += cq ? 4 : 1;
                 // «CQ DE X X»: anche la ripetizione (letta magari diversa, «CQ DE IIEOZME/6 I2ZTME/7 UP») è chi chiama

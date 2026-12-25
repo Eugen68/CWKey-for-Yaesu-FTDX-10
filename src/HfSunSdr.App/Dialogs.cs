@@ -844,6 +844,38 @@ namespace HfSunSdr.App
             g.Children.Add(enterNote);
             row++;
             Tab("radio");
+            Head("SDR IQ OUT");
+            var iqOutNames = new List<string> { Lang.T("(spenta)", "(off)") };
+            iqOutNames.AddRange(IqSoundOut.Names());
+            if (s.IqOutDevice.Length > 0 && !iqOutNames.Contains(s.IqOutDevice)) iqOutNames.Add(s.IqOutDevice);
+            var iqOutDev = Add(Lang.T("Cavo audio virtuale", "Virtual audio cable"), new ComboBox { ItemsSource = iqOutNames, SelectedIndex = s.IqOutDevice.Length == 0 ? 0 : iqOutNames.IndexOf(s.IqOutDevice) });
+            ToolTip.SetTip(iqOutDev, Lang.T("L'IQ dell'SDR esce stereo (sinistro I, destro Q) su questo cavo, per un altro programma: CW Skimmer, HDSDR, SDR Console. Scegli il lato «Input» del cavo; nell'altro programma scegli «Output» dello stesso cavo. In Windows imposta tutti e due i lati alla larghezza di banda dello skimmer (per esempio 24 bit, 192000 Hz): se il cavo è più basso esce solo la parte centrale. Funziona con lo skimmer acceso",
+                "The SDR IQ goes out in stereo (left I, right Q) on this cable, for another program: CW Skimmer, HDSDR, SDR Console. Choose the \"Input\" side of the cable; in the other program choose \"Output\" of the same cable. In Windows set both sides to the skimmer bandwidth (for example 24 bit, 192000 Hz): if the cable is lower only the central part goes out. Works while the skimmer is on"));
+            var iqOutSwap = Add(Lang.T("Canali IQ", "IQ channels"), new CheckBox { IsChecked = s.IqOutSwap, Content = Lang.T("invertiti (Q a sinistra, I a destra)", "swapped (Q left, I right)") });
+            ToolTip.SetTip(iqOutSwap, Lang.T("Se nell'altro programma le frequenze sono a specchio. Vale solo per questa uscita: lo skimmer di CWKey non cambia", "If frequencies are mirrored in the other program. Only for this output: the CWKey skimmer does not change"));
+            // centro dell'IQ: solo per i ricevitori che accorda il programma (SDRplay diretto, TRX-duo / HPSDR)
+            var iqOnVfo = new CheckBox { IsChecked = s.IqCenterMode == 1, Content = Lang.T("proprio sul VFO (centro IQ = frequenza mostrata dalla radio)", "exactly on the VFO (IQ centre = frequency shown by the radio)") };
+            var iqFixed = new CheckBox { IsChecked = s.IqCenterMode == 2, Content = Lang.T("fisso, a", "fixed, at") };
+            var iqFixedKhz = new NumericUpDown { Value = s.IqFixedCenterHz > 0 ? s.IqFixedCenterHz / 1000m : null, Minimum = 0, Maximum = 60000, Increment = 1, FormatString = "0.000", Width = 150, Margin = new Thickness(6, 0) };
+            var iqFixedRow = new StackPanel { Orientation = Orientation.Horizontal };
+            iqFixedRow.Children.Add(iqFixed); iqFixedRow.Children.Add(iqFixedKhz);
+            iqFixedRow.Children.Add(new TextBlock { Text = "kHz", VerticalAlignment = VerticalAlignment.Center });
+            var iqCenterBox = new StackPanel { Spacing = 2 };
+            iqCenterBox.Children.Add(iqOnVfo); iqCenterBox.Children.Add(iqFixedRow);
+            iqCenterBox.Children.Add(new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = Brushes.Gray, MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Left,
+                Text = Lang.T("Nessuna spunta: l'SDR segue il VFO lontano dalla riga del continuo e si sposta solo quando il VFO esce dalla banda. «Sul VFO»: il centro è sempre la frequenza mostrata; a ogni cambio di frequenza l'elenco dello skimmer riparte da capo. «Fisso»: l'SDR resta sulla frequenza scritta (LO fisso per CW Skimmer / HDSDR); DEC SDR lavora finché il VFO è entro ±45 % della larghezza dell'IQ, poi si torna all'audio della radio e il tasto lo dice. Con un RSP attenzione alla riga del continuo proprio al centro.",
+                    "No tick: the SDR follows the VFO away from the DC line and moves only when the VFO leaves the band. \"On the VFO\": the centre is always the frequency shown; at every frequency change the skimmer list starts again. \"Fixed\": the SDR stays on the frequency written (fixed LO for CW Skimmer / HDSDR); DEC SDR works while the VFO is within ±45 % of the IQ width, then the radio audio is used and the button says so. With an RSP mind the DC line right at the centre."),
+            });
+            iqOnVfo.IsCheckedChanged += (_, _) => { if (iqOnVfo.IsChecked == true) iqFixed.IsChecked = false; };
+            iqFixed.IsCheckedChanged += (_, _) => { if (iqFixed.IsChecked == true) iqOnVfo.IsChecked = false; };
+            var iqCenter = Add(Lang.T("Centro IQ", "IQ centre"), iqCenterBox);
+            labels[iqCenter].VerticalAlignment = VerticalAlignment.Top;
+            void ShowCenter() => SetRowVisible(iqCenter, radio.SelectedIndex == 4 && yIq.SelectedIndex is (1 or 3));
+            radio.SelectionChanged += (_, _) => ShowCenter();
+            yIq.SelectionChanged += (_, _) => ShowCenter();
+            ShowCenter();
             Head(Lang.T("Trasmissione CW", "CW transmit", "Transmisión CW", "Émission CW", "Передача CW", "CW-Senden"));
             var ptt = Add(Lang.T("Ritardo PTT → CW (ms)", "PTT → CW delay (ms)", "Retardo PTT → CW (ms)", "Délai PTT → CW (ms)", "Задержка PTT → CW (мс)", "Verzögerung PTT → CW (ms)"), Num(s.PttDelayMs, 0, 1000, 5));
 
@@ -1039,6 +1071,9 @@ namespace HfSunSdr.App
             Tab("decode");
             var scp = Add(Lang.T("Database nominativi", "Callsign database", "Base de datos de indicativos", "Base d'indicatifs", "База позывных", "Rufzeichen-Datenbank"), new TextBox { Text = s.ScpPath, Watermark = Lang.T("SCP.DB o MASTER.SCP (vuoto: accanto al programma)", "SCP.DB or MASTER.SCP (empty: next to the program)", "SCP.DB o MASTER.SCP (vacío: junto al programa)", "SCP.DB ou MASTER.SCP (vide : à côté du programme)", "SCP.DB или MASTER.SCP (пусто: рядом с программой)", "SCP.DB oder MASTER.SCP (leer: neben dem Programm)") });
             ToolTip.SetTip(scp, Lang.T("Percorso del file SCP.DB (SQLite) o MASTER.SCP: lo skimmer preferisce i nominativi noti e corregge quelli quasi giusti", "Path of the SCP.DB (SQLite) or MASTER.SCP file: the skimmer prefers known callsigns and fixes nearly-right ones", "Ruta del archivo SCP.DB (SQLite) o MASTER.SCP: el skimmer prefiere los indicativos conocidos y corrige los casi correctos", "Chemin du fichier SCP.DB (SQLite) ou MASTER.SCP : le skimmer préfère les indicatifs connus et corrige ceux presque justes", "Путь к файлу SCP.DB (SQLite) или MASTER.SCP: скиммер предпочитает известные позывные и исправляет почти верные", "Pfad der Datei SCP.DB (SQLite) oder MASTER.SCP: der Skimmer bevorzugt bekannte Rufzeichen und korrigiert fast richtige"));
+            var lotw = Add("LoTW", new CheckBox { IsChecked = s.LotwUsers, Content = Lang.T("riconosci anche i nominativi degli utenti LoTW", "also recognise the callsigns of LoTW users") });
+            ToolTip.SetTip(lotw, Lang.T("L'elenco pubblico di lotw.arrl.org (circa 6 MB, controllato al massimo una volta la settimana): il database è fatto soprattutto di stazioni da contest, qui ci sono anche le altre. Serve solo a riconoscere un nominativo letto proprio così, non a correggerlo",
+                "The public list of lotw.arrl.org (about 6 MB, checked at most once a week): the database mostly holds contest stations, this one has the others too. It is only used to recognise a callsign read exactly as it is, not to correct one"));
 
             var ok = new Button { Content = Lang.T("Salva", "Save", "Guardar", "Enregistrer", "Сохранить", "Speichern"), IsDefault = true, Margin = new Thickness(0, 0, 6, 0) };
             var cancel = new Button { Content = Lang.T("Annulla", "Cancel", "Cancelar", "Annuler", "Отмена", "Abbrechen"), IsCancel = true };
@@ -1095,6 +1130,7 @@ namespace HfSunSdr.App
                 s.PitchHz = (double)(pitch.Value ?? 600);
                 s.UseDeep = deep.IsChecked == true;
                 s.AutoPitch = autoPitch.IsChecked == true;
+                s.LotwUsers = lotw.IsChecked == true;
                 s.ScpPath = (scp.Text ?? "").Trim().Trim('"');
                 s.AutoTrack = track.IsChecked == true;
                 s.AutoCenter = afc.IsChecked == true;
@@ -1112,6 +1148,10 @@ namespace HfSunSdr.App
                 s.SkimAutoDeep = autoDeep.IsChecked == true;
                 s.SkimCwSegments = cwSeg.IsChecked == true;
                 s.SkimJournal = journal.IsChecked == true;
+                s.IqOutDevice = iqOutDev.SelectedIndex > 0 ? iqOutDev.SelectedItem as string ?? "" : "";
+                s.IqOutSwap = iqOutSwap.IsChecked == true;
+                s.IqFixedCenterHz = (long)Math.Round((iqFixedKhz.Value ?? 0) * 1000);
+                s.IqCenterMode = iqOnVfo.IsChecked == true ? 1 : iqFixed.IsChecked == true && s.IqFixedCenterHz > 0 ? 2 : 0;
                 s.SdrAudioOn = sdrSound.IsChecked == true;
                 s.SdrAudioDevice = sdrOut.SelectedIndex > 0 ? sdrOut.SelectedItem as string ?? "" : "";
                 s.SdrAudioWidth = sdrWidth.SelectedIndex switch { 0 => 250, 2 => 1000, _ => 500 };

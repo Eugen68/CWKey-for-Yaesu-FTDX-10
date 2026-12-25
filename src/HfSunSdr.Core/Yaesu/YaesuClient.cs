@@ -143,6 +143,8 @@ namespace HfSunSdr.Yaesu
         public int SdrCalHz { get; set; }
         /// <summary>Nome della scheda IQ aperta (vuoto se nessuna).</summary>
         public string IqName => _iq?.Name ?? "";
+        /// <summary>L'IQ viene da un ricevitore a campionamento diretto (HPSDR): nessuna componente continua al centro.</summary>
+        public bool IqSampledDirectly => _iq is HfSunSdr.Sdr.HpsdrIqSource;
 
         /// <summary>Come aprire la scheda IQ dell'SDR alla frequenza chiesta (null = nessun SDR).</summary>
         public void UseSdr(Func<int, IIqSource?>? openIq, long centerHz, int calHz)
@@ -181,12 +183,36 @@ namespace HfSunSdr.Yaesu
         /// <summary>Distanza minima tra il VFO e il centro dell'SDR (la riga del continuo).</summary>
         public const int DcGuardHz = 3000;
 
-        /// <summary>Riaccorda l'SDR se il VFO A è uscito dalla sua banda.</summary>
+        /// <summary>
+        /// Centro da dare all'SDR secondo la scelta: 0 come <see cref="FollowCenter"/>, 1 sempre sul VFO A, 2 fisso su
+        /// <paramref name="fixedHz"/>. Per 1 e 2 si toglie la correzione <paramref name="calHz"/>: il centro vero dell'IQ
+        /// è quello mostrato, come se lo aspetta il programma che lo riceve.
+        /// </summary>
+        public static long TargetCenter(int mode, long fixedHz, long current, long vfo, int rate, int calHz) =>
+            mode == 2 && fixedHz > 0 ? fixedHz - calHz
+            : mode == 1 ? (vfo > 0 ? vfo - calHz : current)
+            : FollowCenter(current, vfo, rate);
+
+        private volatile int _centerMode;
+        private long _fixedCenter;
+
+        /// <summary>Sceglie il centro dell'SDR (vedi <see cref="TargetCenter"/>); vale subito, anche con l'SDR aperto.</summary>
+        public void SetCenterMode(int mode, long fixedHz)
+        {
+            if (mode == _centerMode && fixedHz == Interlocked.Read(ref _fixedCenter)) return;
+            Interlocked.Exchange(ref _fixedCenter, fixedHz); _centerMode = mode;
+            FollowRadio();
+        }
+
+        private long Target(ITunableIqSource t, long current) =>
+            TargetCenter(_centerMode, Interlocked.Read(ref _fixedCenter), current, FreqA, t.SampleRate, SdrCalHz);
+
+        /// <summary>Riaccorda l'SDR se serve: il VFO A è uscito dalla sua banda, o il centro scelto è un altro.</summary>
         private void FollowRadio()
         {
-            if (_iq is not ITunableIqSource t || FreqA <= 0) return;
-            long c = FollowCenter(t.CenterHz, FreqA, t.SampleRate);
-            if (c == t.CenterHz) return;
+            if (_iq is not ITunableIqSource t) return;
+            long c = Target(t, t.CenterHz);
+            if (c <= 0 || c == t.CenterHz) return;
             try { t.Tune(c); }
             catch (Exception ex) { Write($"SDR: {ex.Message}"); }
         }
@@ -650,7 +676,7 @@ namespace HfSunSdr.Yaesu
                 q.Iq += OnIqSamples;
                 if (q is ITunableIqSource tq)
                 {
-                    if (FreqA > 0) tq.Tune(FollowCenter(0, FreqA, tq.SampleRate));
+                    if (Target(tq, 0) is > 0 and long c0) tq.Tune(c0);
                     q.Start();
                     if (IqNotNow) { DropIq(q); return; }
                     _iqOpenRate = rate;
@@ -659,7 +685,9 @@ namespace HfSunSdr.Yaesu
                     _iq = q;
                     // la risposta a FA; può arrivare mentre il ricevitore si avvia (_iq ancora null): si riaccorda ora
                     FollowRadio();
-                    Write(Lang.T($"IQ da {q.Name}, accordato da {Brand.Name} sulla frequenza della radio", $"IQ from {q.Name}, tuned by {Brand.Name} to follow the radio"));
+                    Write(_centerMode == 2 && Interlocked.Read(ref _fixedCenter) > 0
+                        ? Lang.T($"IQ da {q.Name}, centro fisso {IqCenterHz / 1000.0:0.000} kHz", $"IQ from {q.Name}, fixed centre {IqCenterHz / 1000.0:0.000} kHz")
+                        : Lang.T($"IQ da {q.Name}, accordato da {Brand.Name} sulla frequenza della radio", $"IQ from {q.Name}, tuned by {Brand.Name} to follow the radio"));
                     return;
                 }
                 q.Start();

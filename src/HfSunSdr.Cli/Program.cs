@@ -225,7 +225,7 @@ namespace HfSunSdr.Cli
                 {
                     string text = c.Text.Trim();
                     string? call = (c.DeepStream is { } d ? CallReader.Read(d, db)?.Call : null) ?? Callsign.Find(text, db);
-                    string state = (SkimmerRowFilter.HideReason(c, text, call, db, trust: true, shown: false) ?? "SHOWN") + (c.Paused ? " paused" : "");
+                    string state = (SkimmerRowFilter.HideReason(c, text, call, db, trust: true, shown: false, confirmed: call != null && StationCalls.Confirms(text, call, db)) ?? "SHOWN") + (c.Paused ? " paused" : "");
                     if (last.TryGetValue(c.Id, out var was) && was == state) continue;
                     last[c.Id] = state;
                     if (c.CharCount < 3 && was == null) continue;

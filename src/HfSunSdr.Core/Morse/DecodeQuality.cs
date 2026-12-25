@@ -24,6 +24,35 @@ namespace HfSunSdr.Morse
         /// <summary>Quanti caratteri recenti si guardano.</summary>
         public const int Window = 60;
 
+        /// <summary>Sicurezza media di DeepCW da cui un testo lungo è buono anche senza parole note (un QSO in tedesco, in italiano…).</summary>
+        public static double ClearConfidence { get; set; } = 0.93;
+        /// <summary>Lettere minime, nella finestra, per giudicare «chiaro» un testo senza guardare le parole.</summary>
+        public const int ClearMinChars = 25;
+
+        /// <summary>
+        /// Testo chiaro: DeepCW è sicuro di quasi ogni lettera, ce ne sono abbastanza, in parole vere (non lettere sparse) e non
+        /// fatte solo di segni brevi. Le parole note sono poche e quasi tutte inglesi: da sole nascondevano i QSO letti bene.
+        /// Il rumore manipolato resta sotto 0,8 di sicurezza.
+        /// </summary>
+        public static bool IsClear(string? text, DeepCwStream? deep) => deep != null && LooksLikeText(text) && Confidence(deep) >= ClearConfidence;
+
+        /// <summary>La forma di un testo: abbastanza lettere, parole non troppo corte, non quasi solo E I T S H N 5.</summary>
+        public static bool LooksLikeText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string t = text.Length > Window ? text[^Window..] : text;
+            int letters = 0, weak = 0, words = 0;
+            bool inWord = false;
+            foreach (char ch in t)
+            {
+                if (char.IsWhiteSpace(ch)) { inWord = false; continue; }
+                if (!inWord) { words++; inWord = true; }
+                letters++;
+                if ("EITSHN5*".IndexOf(char.ToUpperInvariant(ch)) >= 0) weak++;
+            }
+            return letters >= ClearMinChars && letters >= words * 2.5 && weak < letters * 0.7;
+        }
+
         private static readonly HashSet<string> Words = new(StringComparer.OrdinalIgnoreCase)
         {
             "CQ","DE","K","KN","TU","TEST","QRZ","QSL","QRL","QRS","QRQ","QSB","QRM","QRN","QSY","QTH","QRP","QRO","AGN","PSE","TNX","TKS","TX","RX",

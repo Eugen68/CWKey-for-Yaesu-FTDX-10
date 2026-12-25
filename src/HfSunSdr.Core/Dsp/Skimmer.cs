@@ -39,8 +39,13 @@ namespace HfSunSdr.Dsp
         /// testo, il suo DeepCW passa ad altre stazioni; se trasmette di nuovo sulla stessa frequenza riprende sulla stessa riga.
         /// </summary>
         public bool Paused { get; internal set; }
-        /// <summary>Il flusso DeepCW del canale, se ha già dato testo (per rileggere i nominativi nel Core).</summary>
-        public DeepCwStream? DeepStream => DeepChars > 0 ? Deep : null;
+        /// <summary>
+        /// Il canale ha perso DeepCW (il PC non tiene il passo) e il testo va avanti con il decodificatore classico: senza, la
+        /// riga restava ferma al testo vecchio. Torna falso appena DeepCW dà di nuovo testo.
+        /// </summary>
+        internal bool ClassicTail;
+        /// <summary>Il flusso DeepCW del canale, se ha già dato testo ed è lui a dare l'ultimo (per rileggere i nominativi nel Core).</summary>
+        public DeepCwStream? DeepStream => DeepChars > 0 && !ClassicTail ? Deep : null;
         /// <summary>Caratteri tenuti per ogni segnale (si riportano nella decodifica con il doppio clic).</summary>
         public const int MaxText = 400;
         /// <summary>Ultimi caratteri decodificati (al più <see cref="MaxText"/>): quelli di DeepCW se il canale ce l'ha e ha già dato testo.</summary>
@@ -58,6 +63,14 @@ namespace HfSunSdr.Dsp
         public DateTime CreatedUtc { get; } = DateTime.UtcNow;
         internal long LastActiveTick;
         internal long LastTextTick;
+        /// <summary>Immagine di un segnale più forte dall'altra parte del centro: non si mostra (vedi <see cref="Skimmer.HideImages"/>).</summary>
+        internal bool Image;
+        // confronto con la riga speculare: medie mobili di ampiezze, quadrati e prodotto
+        internal double CorA, CorB, CorAA, CorBB, CorAB;
+        internal int CorTicks;
+        internal void ResetImage() { CorA = CorB = CorAA = CorBB = CorAB = 0; CorTicks = 0; }
+        /// <summary>Ultima ampiezza data al decodificatore (si ripete mentre l'SDR si sposta).</summary>
+        internal double LastAmp;
         internal int Chars;
         internal readonly StringBuilder Word = new();
         /// <summary>Caratteri decodificati da quando il segnale è stato trovato.</summary>
@@ -114,6 +127,12 @@ namespace HfSunSdr.Dsp
         /// balise fuori dai segmenti CW non prendono canali né DeepCW.
         /// </summary>
         public Func<long, bool>? Allowed { get; set; }
+        /// <summary>
+        /// Non cercare segnali al centro esatto dell'IQ (circa ±100 Hz): i ricevitori a conversione diretta (RSPdx, schede audio)
+        /// lì hanno una componente continua. Quelli a campionamento diretto (HPSDR, TRX-duo) no: con il centro sul VFO
+        /// la stazione sintonizzata sta proprio lì.
+        /// </summary>
+        public bool SkipCenter { get; set; } = true;
         private bool[]? _allowedMask;
         private (long Center, bool Mirror, Func<long, bool>? Fn) _maskFor;
 
@@ -154,7 +173,7 @@ namespace HfSunSdr.Dsp
         /// <summary>Canali con DeepCW in questo momento.</summary>
         public int DeepChannelCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.HasDeep) c++; return c; } } }
         /// <summary>Stazioni in pausa adesso.</summary>
-        public int PausedCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.Paused) c++; return c; } } }
+        public int PausedCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (ch.Paused && !ch.Image) c++; return c; } } }
         private SkimmerChannel[] _deepSnap = Array.Empty<SkimmerChannel>();
         private static readonly System.Threading.Tasks.ParallelOptions DeepParallel = new() { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
         private float[] _iqCopy = Array.Empty<float>();
@@ -203,14 +222,63 @@ namespace HfSunSdr.Dsp
             {
                 lock (_lock)
                 {
-                    var l = new List<SkimmerChannel>(_channels);
+                    var l = _channels.FindAll(c => !c.Image);
                     l.Sort((a, b) => a.OffsetHz.CompareTo(b.OffsetHz));
                     return l;
                 }
             }
         }
 
-        public int ChannelCount { get { lock (_lock) return _channels.Count; } }
+        public int ChannelCount { get { lock (_lock) { int c = 0; foreach (var ch in _channels) if (!ch.Image) c++; return c; } } }
+
+        /// <summary>
+        /// Nasconde le immagini: se I e Q del ricevitore non sono perfettamente uguali, una stazione forte si vede anche
+        /// alla stessa distanza dall'altra parte del centro, più debole ma con la stessa manipolazione.
+        /// </summary>
+        public bool HideImages { get; set; } = true;
+        /// <summary>Quanto deve essere più forte (dB) il segnale speculare perché questo possa esserne l'immagine.</summary>
+        public const double ImageMinDb = 12;
+        private const double ImageCorr = 0.85, ImageCorrBack = 0.5;
+        private const int ImageTicks = 600;   // 3 s prima di giudicare
+        private const double ImageAvg = 1.0 / 600;
+
+        /// <summary>Aggiorna il confronto fra l'ampiezza del segnale e quella della riga speculare (a ogni passo di 5 ms).</summary>
+        private void TrackImage(SkimmerChannel ch, double amp)
+        {
+            int n = FftSize, j = (n - ch.Bin) % n;
+            double b = Math.Sqrt(_pow[j] + Math.Max(_pow[(j - 1 + n) % n], _pow[(j + 1) % n]) * 0.5);
+            ch.CorTicks++;
+            double g = Math.Max(1.0 / ch.CorTicks, ImageAvg);
+            ch.CorA += (amp - ch.CorA) * g; ch.CorB += (b - ch.CorB) * g;
+            ch.CorAA += (amp * amp - ch.CorAA) * g; ch.CorBB += (b * b - ch.CorBB) * g;
+            ch.CorAB += (amp * b - ch.CorAB) * g;
+        }
+
+        /// <summary>
+        /// Ogni 100 ms: un segnale molto più debole del suo speculare e manipolato esattamente come lui è la sua immagine.
+        /// Se poi lì trasmette una stazione vera la somiglianza sparisce: il canale si toglie e il segnale si ritrova da capo,
+        /// senza il testo dell'immagine.
+        /// </summary>
+        private void JudgeImages()
+        {
+            for (int i = _channels.Count - 1; i >= 0; i--)
+            {
+                var ch = _channels[i];
+                if (!HideImages) { if (ch.Image) { ch.Image = false; RemoveChannel(ch); } continue; }
+                if (ch.Paused && !ch.Image || ch.CorTicks < ImageTicks) continue;
+                double va = ch.CorAA - ch.CorA * ch.CorA, vb = ch.CorBB - ch.CorB * ch.CorB;
+                if (va <= 0 || vb <= 0) continue;
+                double r = (ch.CorAB - ch.CorA * ch.CorB) / Math.Sqrt(va * vb);
+                if (!ch.Image)
+                {
+                    if (r < ImageCorr || 10 * Math.Log10(vb / va) < ImageMinDb) continue;
+                    try { ChannelRemoved?.Invoke(ch); } catch { }
+                    ch.Image = true;
+                    ch.Down = null; ch.NeedsHistory = false;   // DeepCW libero per una stazione vera
+                }
+                else if (r < ImageCorrBack && _avg[ch.Bin] > _floor[ch.Bin] * 6) RemoveChannel(ch);
+            }
+        }
 
         /// <summary>Campioni IQ alternati (I, Q, I, Q…), <paramref name="pairs"/> coppie.</summary>
         public void Process(ReadOnlySpan<float> iq, int pairs)
@@ -318,10 +386,13 @@ namespace HfSunSdr.Dsp
             }
             _fft.Forward(_re, _im);
             float hd = (float)_holdDecay, aa = (float)_avgA;
+            bool settling = _settle > 0;
+            if (settling) _settle--;
             for (int k = 0; k < n; k++)
             {
                 float p = _re[k] * _re[k] + _im[k] * _im[k];
                 _pow[k] = p;
+                if (settling) continue;   // l'SDR si sta spostando: questo è ancora l'IQ di prima
                 _avg[k] += (p - _avg[k]) * aa;
                 float h = _hold[k] * hd;
                 _hold[k] = p > h ? p : h;
@@ -333,11 +404,15 @@ namespace HfSunSdr.Dsp
                 // ogni segnale riceve l'ampiezza della sua riga, o della vicina se il tono cade tra due righe
                 foreach (var ch in _channels)
                 {
+                    if (settling) { ch.Decoder.PushEnvelope(ch.LastAmp); continue; }
                     int k = ch.Bin;
                     float m = _pow[k];
                     float l = _pow[(k - 1 + n) % n], r = _pow[(k + 1) % n];
                     float side = l > r ? l : r;
-                    ch.Decoder.PushEnvelope(Math.Sqrt(m + side * 0.5f));
+                    double amp = Math.Sqrt(m + side * 0.5f);
+                    ch.LastAmp = amp;
+                    ch.Decoder.PushEnvelope(amp);
+                    if (HideImages) TrackImage(ch, amp);
                     if (ch.Decoder.KeyDown && !ch.Paused) ch.LastActiveTick = _tick;
                 }
             }
@@ -377,11 +452,11 @@ namespace HfSunSdr.Dsp
                 for (int i = edge; i < n - edge; i++)
                 {
                     int k = (i + n / 2) % n;          // in ordine di frequenza, senza i bordi della banda
-                    if (k <= 2 || k >= n - 2) continue; // componente continua
+                    if (SkipCenter && (k <= 2 || k >= n - 2)) continue; // componente continua
                     if (allowed != null && !allowed[k]) continue;   // fuori dai segmenti CW
                     float h = _avg[k];
                     if (h < _floor[k] * thr) continue;
-                    if (h < _avg[k - 1] || h < _avg[k + 1] || h < _avg[(k - 2 + n) % n] || h < _avg[(k + 2) % n]) continue;
+                    if (h < _avg[(k - 1 + n) % n] || h < _avg[(k + 1) % n] || h < _avg[(k - 2 + n) % n] || h < _avg[(k + 2) % n]) continue;
                     if (Near(k) is { } near)
                     {
                         // una stazione in pausa riprende se il segnale torna sulla sua riga (o su quella accanto);
@@ -418,6 +493,7 @@ namespace HfSunSdr.Dsp
                     }
                     if (best != k && Near(best, ch) == null) { _byBin[k] = null; _byBin[best] = ch; Place(ch, best); }
                 }
+                JudgeImages();
                 // due canali sullo stesso segnale (a una o due righe): resta quello che ha decodificato di più
                 for (int i = _channels.Count - 1; i >= 0; i--)
                 {
@@ -433,6 +509,8 @@ namespace HfSunSdr.Dsp
                 {
                     if (ch.Paused) continue;
                     int k = ch.Bin;
+                    // mentre la stazione tace la riga ha solo rumore: la frequenza resta quella misurata sul segnale
+                    if (!double.IsNaN(ch.FineHz) && _avg[k] < _floor[k] * 2) continue;
                     double y0 = Math.Log(_avg[(k - 1 + n) % n] + 1e-30), y1 = Math.Log(_avg[k] + 1e-30), y2 = Math.Log(_avg[(k + 1) % n] + 1e-30);
                     double den = y0 - 2 * y1 + y2;
                     double off = Math.Abs(den) < 1e-12 ? 0 : Math.Clamp(0.5 * (y0 - y2) / den, -0.5, 0.5);
@@ -444,7 +522,7 @@ namespace HfSunSdr.Dsp
                 if (DeepModel != null) AssignDeep();
                 else if (_deepSnap.Length > 0)
                 {
-                    foreach (var ch in _channels) { ch.Deep = null; ch.Down = null; ch.DeepChars = 0; ch.NeedsHistory = false; }
+                    foreach (var ch in _channels) { ch.Deep = null; ch.Down = null; ch.DeepChars = 0; ch.ClassicTail = false; ch.NeedsHistory = false; }
                     _deepSnap = Array.Empty<SkimmerChannel>();
                 }
                 // segnali spariti
@@ -487,7 +565,7 @@ namespace HfSunSdr.Dsp
             {
                 var cand = new List<SkimmerChannel>();
                 foreach (var ch in _channels)
-                    if (!ch.HasDeep && !ch.Paused && !double.IsNaN(ch.FineHz)) cand.Add(ch);
+                    if (!ch.HasDeep && !ch.Paused && !ch.Image && !double.IsNaN(ch.FineHz)) cand.Add(ch);
                 cand.Sort((a, b) => _avg[b.Bin].CompareTo(_avg[a.Bin]));
                 foreach (var ch in cand)
                 {
@@ -500,7 +578,8 @@ namespace HfSunSdr.Dsp
                         d.Text += t => OnDeepText(c, t);
                         ch.Deep = d;
                     }
-                    ch.NeedsHistory = HistorySeconds > 0;   // anche alla ripresa dopo una pausa: l'inizio della chiamata
+                    // non dove il testo classico è già andato avanti: gli ultimi secondi si leggerebbero due volte
+                    ch.NeedsHistory = HistorySeconds > 0 && !ch.ClassicTail;   // anche alla ripresa dopo una pausa: l'inizio della chiamata
                     have++;
                 }
             }
@@ -511,8 +590,10 @@ namespace HfSunSdr.Dsp
 
         private void OnDeepText(SkimmerChannel ch, string t)
         {
+            if (ch.Image) return;
             lock (ch.DeepBuffer)
             {
+                if (ch.ClassicTail && t.Trim().Length > 0) { ch.ClassicTail = false; t = " " + t; }
                 ch.DeepBuffer.Append(t);
                 if (ch.DeepBuffer.Length > SkimmerChannel.MaxText) ch.DeepBuffer.Remove(0, ch.DeepBuffer.Length - SkimmerChannel.MaxText);
             }
@@ -535,6 +616,7 @@ namespace HfSunSdr.Dsp
         {
             _channels.Remove(ch);
             if (_byBin[ch.Bin] == ch) _byBin[ch.Bin] = null;
+            if (ch.Image) return;   // per chi guarda era già uscito
             try { ChannelRemoved?.Invoke(ch); } catch { }
         }
 
@@ -552,6 +634,7 @@ namespace HfSunSdr.Dsp
         private void Place(SkimmerChannel ch, int k)
         {
             int n = FftSize;
+            if (ch.Bin != k) ch.ResetImage();
             ch.Bin = k;
             ch.OffsetHz = (k < n / 2 ? k : k - n) * BinHz * (Mirror ? -1 : 1);
             ch.FrequencyHz = CenterHz + (long)Math.Round(ch.OffsetHz);
@@ -560,9 +643,96 @@ namespace HfSunSdr.Dsp
         /// <summary>Aggiorna la frequenza reale di tutti i segnali quando cambia il centro.</summary>
         public void SetCenter(long hz)
         {
-            if (hz != CenterHz) ForgetHistory();
+            bool moved = hz != CenterHz;
+            if (moved) ForgetHistory();
             CenterHz = hz;
-            lock (_lock) foreach (var ch in _channels) Place(ch, ch.Bin);
+            lock (_lock) foreach (var ch in _channels) { if (moved) ch.ResetImage(); Place(ch, ch.Bin); }
+        }
+
+        private int _settle;
+        private double _shiftRest;
+        /// <summary>Dopo uno spostamento del centro l'SDR manda ancora per un po' l'IQ di prima: per questo tempo non si misura.</summary>
+        public const double SettleMs = 100;
+
+        /// <summary>
+        /// Il centro dell'SDR si è spostato (per esempio segue il VFO): le stazioni ancora dentro la banda restano, con il
+        /// loro testo e DeepCW, e si leggono sulla riga nuova; escono solo quelle rimaste fuori. Stesso thread di
+        /// <see cref="Process"/>.
+        /// </summary>
+        public void Recenter(long hz)
+        {
+            if (hz == CenterHz) return;
+            int n = FftSize;
+            double d = (CenterHz - hz) * (Mirror ? -1.0 : 1.0);   // di quanto si spostano i segnali nell'IQ
+            if (Math.Abs(d) > SampleRate * 0.9) { Clear(); SetCenter(hz); _shiftRest = 0; return; }
+            // righe intere, il resto si porta avanti: tanti passi piccoli non devono sommare un errore
+            _shiftRest += d;
+            int s = (int)Math.Round(_shiftRest / BinHz);
+            _shiftRest -= s * BinHz;
+            int Signed(int k) => k < n / 2 ? k : k - n;
+            lock (_lock)
+            {
+                ForgetHistory();
+                // ciò che non si sposta con i segnali non deve lasciare un picco finto: componente continua e immagini
+                if (SkipCenter) Flatten(0);
+                foreach (var ch in _channels) if (ch.Image) Flatten(ch.Bin);
+                if (s != 0)
+                {
+                    ShiftRow(_avg, s); ShiftRow(_hold, s); ShiftRow(_floor, s);
+                }
+                CenterHz = hz;
+                Array.Clear(_byBin);
+                int lim = (int)(n / 2 * (1 - EdgeFraction));
+                var old = _channels.ToArray();
+                // prima le stazioni, poi le immagini (che si spostano dall'altra parte)
+                foreach (var ch in old)
+                {
+                    if (ch.Image) continue;
+                    int b = Signed(ch.Bin) + s;
+                    if (Math.Abs(b) >= lim || (SkipCenter && Math.Abs(b) <= 2)) { RemoveChannel(ch); continue; }
+                    long f = ch.FrequencyHz;
+                    Place(ch, (b + n) % n);
+                    ch.FrequencyHz = f;   // la stazione non si è mossa
+                    ch.ResetImage();
+                    if (!double.IsNaN(ch.FineHz)) ch.FineHz += d;
+                    if (ch.Down != null) ch.Down = new ChannelDownconverter(SampleRate, ch.Down.MixHz + d);
+                    _byBin[ch.Bin] = ch;
+                }
+                foreach (var ch in old)
+                {
+                    if (!ch.Image) continue;
+                    int b = Signed(ch.Bin) - s;
+                    if (Math.Abs(b) >= lim || Near((b + n) % n) != null) { _channels.Remove(ch); continue; }
+                    Place(ch, (b + n) % n);
+                    ch.ResetImage();
+                    ch.FineHz = double.NaN;
+                    _byBin[ch.Bin] = ch;
+                }
+                var snap = new List<SkimmerChannel>();
+                foreach (var ch in _channels) if (ch.HasDeep) snap.Add(ch);
+                _deepSnap = snap.ToArray();
+                if (Math.Abs(d) > BinHz) _settle = (int)(SettleMs / TickMs);
+            }
+
+            void Flatten(int k)
+            {
+                for (int i = -2; i <= 2; i++) { int j = (k + i + n) % n; _avg[j] = _hold[j] = _floor[j]; }
+            }
+        }
+
+        /// <summary>Sposta una riga dello spettro di <paramref name="s"/> posti; dove entra banda nuova mette il rumore, senza segnali.</summary>
+        private void ShiftRow(float[] a, int s)
+        {
+            int n = FftSize;
+            var t = new float[n];
+            for (int k = 0; k < n; k++)
+            {
+                int from = (k < n / 2 ? k : k - n) - s;
+                bool inside = from >= -n / 2 && from < n / 2;
+                int j = ((from % n) + n) % n;
+                t[k] = inside ? a[j] : _floor[j];
+            }
+            Array.Copy(t, a, n);
         }
 
         /// <summary>Toglie tutti i segnali (cambio di banda).</summary>
@@ -570,7 +740,7 @@ namespace HfSunSdr.Dsp
         {
             lock (_lock)
             {
-                foreach (var ch in _channels) try { ChannelRemoved?.Invoke(ch); } catch { }
+                foreach (var ch in _channels) if (!ch.Image) try { ChannelRemoved?.Invoke(ch); } catch { }
                 _channels.Clear();
                 _deepSnap = Array.Empty<SkimmerChannel>();
                 Array.Clear(_byBin);
@@ -585,6 +755,7 @@ namespace HfSunSdr.Dsp
 
         private void OnText(SkimmerChannel ch, string t)
         {
+            if (ch.Image) { if (t != " ") ch.LastTextTick = _tick; return; }
             lock (ch.Buffer)
             {
                 ch.Buffer.Append(t);
@@ -600,7 +771,18 @@ namespace HfSunSdr.Dsp
             }
             else if (ch.Word.Length < 12) ch.Word.Append(t);
             try { Text?.Invoke(ch, t); } catch { }
-            if (ch.DeepChars == 0) try { ShownText?.Invoke(ch, t); } catch { }
+            string shown = t;
+            if (ch.DeepChars > 0)
+            {
+                if (ch.HasDeep || !ch.ClassicTail && t == " ") return;
+                if (!ch.ClassicTail) { ch.ClassicTail = true; shown = " " + t; }
+                lock (ch.DeepBuffer)
+                {
+                    ch.DeepBuffer.Append(shown);
+                    if (ch.DeepBuffer.Length > SkimmerChannel.MaxText) ch.DeepBuffer.Remove(0, ch.DeepBuffer.Length - SkimmerChannel.MaxText);
+                }
+            }
+            try { ShownText?.Invoke(ch, shown); } catch { }
         }
     }
 }

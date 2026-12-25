@@ -57,18 +57,62 @@ namespace HfSunSdr.App
             catch (Exception ex) { LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} cty.dat non letto: {ex.Message}", $"{DateTime.Now:HH:mm:ss} cty.dat not read: {ex.Message}", $"{DateTime.Now:HH:mm:ss} cty.dat no leído: {ex.Message}", $"{DateTime.Now:HH:mm:ss} cty.dat non lu : {ex.Message}", $"{DateTime.Now:HH:mm:ss} cty.dat не прочитан: {ex.Message}", $"{DateTime.Now:HH:mm:ss} cty.dat nicht gelesen: {ex.Message}")); }
         });
 
+        private readonly object _callsLock = new();
+        private System.Threading.Timer? _lotwTimer;
+        private DateTime _lotwRead;   // la data del file già letto
+        private HashSet<string>? _lotw;
+
+        /// <summary>
+        /// Aggiunge al database i nominativi di LoTW (con <see cref="_callsLock"/> preso): il file che c'è si usa subito, poi se ha
+        /// più di una settimana se ne chiede uno nuovo; se la rete manca resta quello vecchio e si riprova dopo 6 ore.
+        /// </summary>
+        private void ApplyLotw(bool download)
+        {
+            var db = Calls;
+            if (db == null) return;
+            if (!Settings.LotwUsers) { if (db.OtherCount > 0) Calls = db.WithOthers(null); return; }
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), HfSunSdr.Brand.DocsFolder);
+            string file = System.IO.Path.Combine(dir, Morse.LotwUsers.FileName);
+            void Use()
+            {
+                var t = System.IO.File.Exists(file) ? System.IO.File.GetLastWriteTimeUtc(file) : default;
+                if (_lotw == null || t != _lotwRead) { _lotw = Morse.LotwUsers.Load(file); _lotwRead = t; }
+                if (_lotw != null && Calls is { } d) Calls = d.WithOthers(_lotw);
+            }
+            try
+            {
+                Use();
+                if (!download || !Morse.LotwUsers.IsOld(file)) return;
+                System.IO.Directory.CreateDirectory(dir);
+                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd(HfSunSdr.Brand.Name + "/" + (typeof(Engine).Assembly.GetName().Version?.ToString(3) ?? "0"));
+                if (Morse.LotwUsers.UpdateAsync(http, file).GetAwaiter().GetResult()) { _lotw = null; Use(); }
+                LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} Elenco LoTW aggiornato: {_lotw?.Count ?? 0} nominativi", $"{DateTime.Now:HH:mm:ss} LoTW list up to date: {_lotw?.Count ?? 0} callsigns"));
+            }
+            catch (Exception ex)
+            {
+                LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} Elenco LoTW non scaricato: {ex.Message} (riprovo fra 6 ore)", $"{DateTime.Now:HH:mm:ss} LoTW list not downloaded: {ex.Message} (retrying in 6 hours)"));
+            }
+            finally
+            {
+                _lotwTimer ??= new System.Threading.Timer(_ => { lock (_callsLock) ApplyLotw(download: true); }, null, TimeSpan.FromHours(6), TimeSpan.FromHours(6));
+            }
+        }
+
         public void LoadCalls()
         {
             string path = Settings.ScpPath;
             System.Threading.Tasks.Task.Run(() =>
             {
+                lock (_callsLock)
                 try
                 {
                     var db = Morse.CallDatabase.Find(path);
                     if (db == null && string.IsNullOrWhiteSpace(path)) db = DownloadScp();
                     Calls = db;
+                    ApplyLotw(download: true);
                     LogLines.Enqueue(db != null
-                        ? Lang.T($"{DateTime.Now:HH:mm:ss} Database nominativi: {db.Count} da {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Callsign database: {db.Count} from {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Base de datos de indicativos: {db.Count} de {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Base d'indicatifs : {db.Count} depuis {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} База позывных: {db.Count} из {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Rufzeichen-Datenbank: {db.Count} aus {System.IO.Path.GetFileName(db.Path)}")
+                        ? Lang.T($"{DateTime.Now:HH:mm:ss} Database nominativi: {db.Count} da {System.IO.Path.GetFileName(db.Path)}{(Calls is { OtherCount: > 0 } o1 ? $" + {o1.OtherCount} da LoTW" : "")}", $"{DateTime.Now:HH:mm:ss} Callsign database: {db.Count} from {System.IO.Path.GetFileName(db.Path)}{(Calls is { OtherCount: > 0 } o2 ? $" + {o2.OtherCount} from LoTW" : "")}", $"{DateTime.Now:HH:mm:ss} Base de datos de indicativos: {db.Count} de {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Base d'indicatifs : {db.Count} depuis {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} База позывных: {db.Count} из {System.IO.Path.GetFileName(db.Path)}", $"{DateTime.Now:HH:mm:ss} Rufzeichen-Datenbank: {db.Count} aus {System.IO.Path.GetFileName(db.Path)}")
                         : Lang.T($"{DateTime.Now:HH:mm:ss} Nessun database nominativi (SCP.DB o MASTER.SCP)", $"{DateTime.Now:HH:mm:ss} No callsign database (SCP.DB or MASTER.SCP)", $"{DateTime.Now:HH:mm:ss} Sin base de datos de indicativos (SCP.DB o MASTER.SCP)", $"{DateTime.Now:HH:mm:ss} Pas de base d'indicatifs (SCP.DB ou MASTER.SCP)", $"{DateTime.Now:HH:mm:ss} Нет базы позывных (SCP.DB или MASTER.SCP)", $"{DateTime.Now:HH:mm:ss} Keine Rufzeichen-Datenbank (SCP.DB oder MASTER.SCP)"));
                 }
                 catch (Exception ex) { LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} Database nominativi non letto: {ex.Message}", $"{DateTime.Now:HH:mm:ss} Callsign database not read: {ex.Message}", $"{DateTime.Now:HH:mm:ss} Base de datos de indicativos no leída: {ex.Message}", $"{DateTime.Now:HH:mm:ss} Base d'indicatifs non lue : {ex.Message}", $"{DateTime.Now:HH:mm:ss} База позывных не прочитана: {ex.Message}", $"{DateTime.Now:HH:mm:ss} Rufzeichen-Datenbank nicht gelesen: {ex.Message}")); }
@@ -109,11 +153,31 @@ namespace HfSunSdr.App
         /// Il nominativo di un segnale dello skimmer. Nuovo motore: riletto dal Core sulle probabilità di DeepCW con il database
         /// (strade 1 e 2); altrimenti, e per i segnali senza DeepCW, dal testo.
         /// </summary>
-        public string? CallOf(SkimmerChannel c, string text)
+        public string? CallOf(SkimmerChannel c, string text) => CallInfo(c, text).Call;
+
+        // ultimo risultato per segnale: elenco, giornale, cascata e spot chiedono lo stesso nominativo più volte al secondo
+        private sealed record CallMemo(string Text, string? Read, Morse.CallDatabase? Db, string Own, string? Call, bool Confirmed);
+        private readonly ConcurrentDictionary<int, CallMemo> _callMemo = new();
+
+        /// <summary>
+        /// Il nominativo di un segnale dello skimmer e se il testo lo conferma (<see cref="Morse.StationCalls.IsConfirmed"/>):
+        /// uno non confermato si mostra con «?» e non va negli spot. Si ricalcola solo quando il testo cambia.
+        /// </summary>
+        public (string? Call, bool Confirmed) CallInfo(SkimmerChannel c, string text)
         {
-            if (LockedCall(c.FrequencyHz, follow: true) is { } locked) return locked;   // «Block»: l'ha scelto l'operatore
-            string? read = HfSunSdr.Brand.NewEngine && c.DeepStream is { } d ? Morse.CallReader.Read(d, Calls)?.Call : Morse.Callsign.Find(text, Calls);
-            return StationCall(c.Id, text, read);
+            if (LockedCall(c.FrequencyHz, follow: true) is { } locked) return (locked, true);   // «Block»: l'ha scelto l'operatore
+            text = text.Trim();
+            var db = Calls;
+            string own = Settings.MyCall ?? "";
+            // DeepCW ha la sua memoria (per versione del flusso): può cambiare lettura anche a testo uguale
+            string? read = HfSunSdr.Brand.NewEngine && c.DeepStream is { } d ? Morse.CallReader.Read(d, db)?.Call : null;
+            if (_callMemo.TryGetValue(c.Id, out var m) && m.Text == text && m.Read == read && ReferenceEquals(m.Db, db) && m.Own == own) return (m.Call, m.Confirmed);
+            bool deep = HfSunSdr.Brand.NewEngine && c.DeepStream != null;
+            string? call = StationCall(c.Id, text, deep ? read : Morse.Callsign.Find(text, db));
+            bool sure = call != null && _stationCalls.IsConfirmed(c.Id, text, call);
+            if (_callMemo.Count > 2000) _callMemo.Clear();
+            _callMemo[c.Id] = new CallMemo(text, read, db, own, call, sure);
+            return (call, sure);
         }
 
         /// <summary>Chi trasmette su ogni segnale dello skimmer (chi fa run, non i corrispondenti).</summary>
@@ -150,7 +214,7 @@ namespace HfSunSdr.App
 
         /// <summary>I nominativi nel testo di un segnale, prima chi fa run (per il menu «Block»).</summary>
         public List<string> CandidateCalls(string text) =>
-            Morse.CallRoles.Scores(text, _stationCalls.Normalize, Settings.MyCall).OrderByDescending(kv => kv.Value.Score).ThenByDescending(kv => kv.Value.Count).Select(kv => kv.Key).ToList();
+            _stationCalls.Scores(text).OrderByDescending(kv => kv.Value.Score).ThenByDescending(kv => kv.Value.Count).Select(kv => kv.Key).ToList();
 
         /// <summary>Il nominativo di chi trasmette sul segnale <paramref name="id"/>: vedi <see cref="Morse.StationCalls"/>.</summary>
         public string? StationCall(int id, string text, string? read) => _stationCalls.Pick(id, text, read);
@@ -349,6 +413,7 @@ namespace HfSunSdr.App
             Tci = null;
             Skimmer = null;
             t?.Dispose();
+            StopIqOut();
             LogLines.Enqueue(Lang.T($"{DateTime.Now:HH:mm:ss} Radio scollegata", $"{DateTime.Now:HH:mm:ss} Radio disconnected", $"{DateTime.Now:HH:mm:ss} Radio desconectada", $"{DateTime.Now:HH:mm:ss} Radio déconnectée", $"{DateTime.Now:HH:mm:ss} Трансивер отключён", $"{DateTime.Now:HH:mm:ss} Funkgerät getrennt"));
         }
 
@@ -372,6 +437,7 @@ namespace HfSunSdr.App
             if (t is HfSunSdr.Yaesu.YaesuClient yc)
             {
                 yc.KeyerMemory = Settings.YaesuKeyerMemory;
+                yc.SetCenterMode(Settings.IqCenterMode, Settings.IqFixedCenterHz);
                 string iqName = Settings.YaesuIqDevice;
                 if (Settings.IqFromSdrPlay)
                 {
@@ -595,9 +661,11 @@ namespace HfSunSdr.App
         {
             _decMuted = TxMuted();
             _audioRing.Muted = _decMuted;
+            FeedIqOut(iq, pairs, rate);
             if (_recWanted && WavPlayback == null) RecordIq(iq, pairs, rate, center);   // una riproduzione non si registra di nuovo
             // il suono qui, sul thread dell'IQ: non aspetta mai lo skimmer
-            if (_sdrAudio is { } au && ListenHz > 0)
+            VfoOutsideIq = Tci is { Ready: true, FreqA: > 0 } vt && Math.Abs(vt.FreqA - center) > rate * 0.45;
+            if (_sdrAudio is { } au && ListenHz > 0 && Math.Abs(ListenHz - center) < rate * 0.49)
             {
                 if (au.InRate != rate) _sdrAudio = au = new SdrAudio(rate, _audioRing) { PitchHz = au.PitchHz };
                 au.Tune(ListenHz, center, Settings.SkimmerMirror);
@@ -629,6 +697,65 @@ namespace HfSunSdr.App
                 if (_skFill == chunk) FlushSkimmer();
             }
         }
+
+        // ---- uscita IQ su un cavo audio virtuale (⚙ › Connessione › SDR IQ OUT)
+        private volatile IqSoundOut? _iqOut;
+        private string _iqOutName = "", _iqOutError = "";
+        private int _iqOutBusy;
+        private long _iqOutRetry;
+
+        /// <summary>
+        /// Sul thread dell'IQ: scrive nella coda del cavo e basta. Aprire e chiudere la scheda può durare, quindi si fa a
+        /// parte, quando la scelta in ⚙ o la frequenza dell'IQ è cambiata; se non riesce si riprova ogni 10 s.
+        /// </summary>
+        private void FeedIqOut(float[] iq, int pairs, int rate)
+        {
+            string want = Settings.IqOutDevice;
+            var o = _iqOut;
+            if (o == null ? want.Length == 0 : o.InRate == rate && _iqOutName == want) { o?.Write(iq, pairs, Settings.IqOutSwap); return; }
+            if (o == null && want == _iqOutName && Environment.TickCount64 < Interlocked.Read(ref _iqOutRetry)) return;
+            if (Interlocked.Exchange(ref _iqOutBusy, 1) != 0) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { OpenIqOut(want, rate); } finally { Volatile.Write(ref _iqOutBusy, 0); }
+            });
+        }
+
+        private void OpenIqOut(string want, int rate)
+        {
+            lock (_soundOutLock)
+            {
+                bool was = _iqOut != null;
+                CloseIqOut();
+                if (_iqOutName != want) _iqOutError = "";
+                _iqOutName = want;
+                Interlocked.Exchange(ref _iqOutRetry, Environment.TickCount64 + 10_000);
+                if (want.Length == 0) { if (was) Note(Lang.T("Uscita IQ chiusa", "IQ output closed")); return; }
+                if (_skStop || Tci == null) return;
+                string err;
+                try
+                {
+                    var o = IqSoundOut.Open(want, rate);
+                    if (o != null)
+                    {
+                        _iqOut = o; _iqOutError = "";
+                        Note(o.OutRate == rate
+                            ? Lang.T($"Uscita IQ su «{o.Name}» a {rate / 1000} kHz", $"IQ output on \"{o.Name}\" at {rate / 1000} kHz")
+                            : Lang.T($"Uscita IQ su «{o.Name}» a {o.OutRate / 1000} kHz: il cavo in Windows è impostato più basso dell'IQ ({rate / 1000} kHz), esce solo la parte centrale", $"IQ output on \"{o.Name}\" at {o.OutRate / 1000} kHz: the cable is set lower in Windows than the IQ ({rate / 1000} kHz), only the central part goes out"));
+                        return;
+                    }
+                    err = Lang.T("cavo non trovato", "cable not found");
+                }
+                catch (Exception ex) { err = ex.Message; }
+                if (err != _iqOutError) { _iqOutError = err; Note(Lang.T($"Uscita IQ su «{want}» non aperta: {err} (riprovo ogni 10 s)", $"IQ output on \"{want}\" not opened: {err} (retrying every 10 s)")); }
+            }
+        }
+
+        /// <summary>Con <see cref="_soundOutLock"/> preso.</summary>
+        private void CloseIqOut() { var o = _iqOut; _iqOut = null; o?.Dispose(); }
+
+        /// <summary>L'IQ non arriva più (skimmer spento, radio scollegata): il cavo torna libero.</summary>
+        private void StopIqOut() { lock (_soundOutLock) { CloseIqOut(); Interlocked.Exchange(ref _iqOutRetry, 0); } }
 
         private float[] _skPending = Array.Empty<float>();
         private int _skFill, _skFillRate;
@@ -705,7 +832,8 @@ namespace HfSunSdr.App
                 sk.Report599 += (ch, _) => Reports.Enqueue((ch.FrequencyHz, (HfSunSdr.Brand.NewEngine ? CallOf(ch, ch.Text) : Morse.Callsign.Find(ch.Text)) ?? ""));
                 Skimmer = sk;
             }
-            if (sk.CenterHz != center) { sk.Clear(); sk.SetCenter(center); }
+            sk.SkipCenter = !(Tci is Yaesu.YaesuClient { IqSampledDirectly: true });
+            if (sk.CenterHz != center) sk.Recenter(center);
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             sk.Process(iq, pairs);
             _skBusy += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds;
@@ -723,10 +851,16 @@ namespace HfSunSdr.App
         /// <summary>Il decodificatore ascolta l'SDR adesso (scelto e con IQ arrivato nell'ultimo secondo).</summary>
         public bool SdrDecoding => Settings.DecodeFromSdr && Environment.TickCount64 - Interlocked.Read(ref _decLastTicks) < 1000;
 
+        /// <summary>
+        /// Il VFO A è fuori dalla banda dell'IQ (oltre il 45 % della larghezza dal centro), per esempio con il centro fisso:
+        /// il decodificatore dall'SDR tace e torna l'audio della radio.
+        /// </summary>
+        public volatile bool VfoOutsideIq;
+
         private void DecodeIq(float[] iq, int pairs, int rate, long center)
         {
             var t = Tci;
-            if (!Settings.DecodeFromSdr || t == null || !t.Ready || t.FreqA <= 0) { _decAudio = null; _decWide = null; return; }
+            if (!Settings.DecodeFromSdr || t == null || !t.Ready || t.FreqA <= 0 || VfoOutsideIq) { _decAudio = null; _decWide = null; return; }
             var d = _decAudio;
             if (d == null || d.InRate != rate)
             {
@@ -895,6 +1029,8 @@ namespace HfSunSdr.App
                 bool playing = _soundOut != null;
                 var so = _soundOut; _soundOut = null;
                 so?.Dispose();
+                CloseIqOut();   // anche il cavo dell'IQ; lo riapre il prossimo blocco di IQ
+                Interlocked.Exchange(ref _iqOutRetry, 0);
                 try { work(); }
                 finally
                 {
@@ -1003,7 +1139,7 @@ namespace HfSunSdr.App
             SkimmerOn = on;
             if (Tci == null) return;
             if (on) await Tci.StartIqAsync(Settings.IqRate);
-            else { await Tci.StopIqAsync(); if (!SkimmerOn) Skimmer = null; }   // riacceso nel frattempo: resta
+            else { await Tci.StopIqAsync(); if (!SkimmerOn) { Skimmer = null; StopIqOut(); } }   // riacceso nel frattempo: resta
         }
 
         /// <summary>Radio MB1: porta CAT Kenwood aperta (null se spenta o non aperta).</summary>
@@ -1056,12 +1192,14 @@ namespace HfSunSdr.App
         {
             PowerEvents.Suspending -= OnSuspending;
             PowerEvents.Resumed -= OnResumed;
+            _lotwTimer?.Dispose();
             StopSdrAudio();
             _skStop = true; _skWake.Set();
             // la registrazione IQ si chiude subito, con l'intestazione giusta, prima che il programma esca
             _recWanted = false;
             try { Interlocked.Exchange(ref _rec, null)?.Dispose(); } catch { }
             Tci?.Dispose(); SpotServer?.Dispose(); Cluster?.Dispose();
+            StopIqOut();
             Cat?.Dispose();
         }
     }

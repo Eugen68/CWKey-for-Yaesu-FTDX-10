@@ -38,6 +38,9 @@ namespace HfSunSdr.App
         public string Mark2 { get => _m2; set => Set(ref _m2, value, nameof(Mark2)); }
         public string Freq { get => _freq; set => Set(ref _freq, value, nameof(Freq)); }
         public string Call { get => _call; set => Set(ref _call, value, nameof(Call)); }
+        private string _callText = "";
+        /// <summary>Il nominativo come si vede: con «?» finché il testo non lo conferma.</summary>
+        public string CallText { get => _callText; set => Set(ref _callText, value, nameof(CallText)); }
         public string Wpm { get => _wpm; set => Set(ref _wpm, value, nameof(Wpm)); }
         public string Text { get => _text; set => Set(ref _text, value, nameof(Text)); }
         private string _pfx = "", _cq = "";
@@ -92,6 +95,31 @@ namespace HfSunSdr.App
         // suono dall'SDR: filtro, AGC e volume nella barra della decodifica
         private readonly TextBlock _sdrLabel = new() { Text = "SDR", FontSize = 10, Foreground = Brushes.Gray, VerticalAlignment = VerticalAlignment.Center };
         private readonly Button _sdrFilter = new() { Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
+        /// <summary>Altoparlante: accende e spegne il Monitor (suono dall'SDR) sulla frequenza della radio.</summary>
+        private readonly ToggleButton _sdrSpk = new() { Padding = new Thickness(6, 0), Opacity = 0.8 };
+        private readonly Avalonia.Controls.Shapes.Path _sdrSpkIcon = new() { Width = 14, Height = 11, StrokeThickness = 1.2, StrokeLineCap = PenLineCap.Round, VerticalAlignment = VerticalAlignment.Center };
+        private static readonly Geometry SpkOff = Geometry.Parse("M0.5,3.5 L3,3.5 L6,1 L6,10 L3,7.5 L0.5,7.5 Z");
+        private static readonly Geometry SpkOn = Geometry.Parse("M0.5,3.5 L3,3.5 L6,1 L6,10 L3,7.5 L0.5,7.5 Z M8.5,3.5 A3,3 0 0 1 8.5,7.5 M10.5,1.5 A5.5,5.5 0 0 1 10.5,9.5");
+
+        private void SyncSpeaker()
+        {
+            bool on = _monHz != 0;
+            _sdrSpk.IsChecked = on;
+            _sdrSpkIcon.Data = on ? SpkOn : SpkOff;
+            _sdrSpkIcon.Stroke = on ? Brushes.LightGreen : Brushes.Gray;
+        }
+
+        /// <summary>Clic sull'altoparlante: ferma il Monitor, o lo accende sulla stazione seguita o sul VFO A.</summary>
+        private void ToggleSpeaker()
+        {
+            if (_monHz != 0) StopMonitor(Lang.T("fermato", "stopped"));
+            else if (!_engine.SkimmerOn) Flash(Lang.T("Per il suono dall'SDR accendi lo skimmer", "Turn on the skimmer for the sound from the SDR"), 5);
+            else if (_engine.ListenId != 0 && _listenHz > 0) StartMonitor(_listenHz, _engine.ListenId, _listenCall, fromQsy: false, ofFollow: true);
+            else if (_engine.Tci is { Ready: true, FreqA: > 0 } t) StartMonitor(t.FreqA, 0, "", fromQsy: false, ofFollow: false, ofVfo: true);
+            else Flash(Lang.T("La radio non è collegata", "The radio is not connected"), 5);
+            SyncSpeaker();   // il clic ha già cambiato il tasto: torna allo stato vero
+        }
+
         private readonly ToggleButton _sdrMute = new() { Content = "Mute", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         private readonly ToggleButton _sdrAgc = new() { Content = "AGC M", Padding = new Thickness(6, 0), FontSize = 10, Opacity = 0.8 };
         /// <summary>Riduzione del rumore a rete neurale (HamNoise) sul suono dall'SDR.</summary>
@@ -109,7 +137,11 @@ namespace HfSunSdr.App
             _decSdr.IsChecked = _s.DecodeFromSdr;
             _decWidth.Content = $"{_s.SdrDecodeWidth} Hz";
             _decWidth.IsVisible = _s.DecodeFromSdr;
-            if (_s.DecodeFromSdr && !_engine.SdrDecoding) _decSdr.Foreground = Brushes.Gray;
+            // il VFO fuori dalla banda dell'SDR (centro fisso): lo dice il tasto, finché dura
+            bool outside = _s.DecodeFromSdr && _engine.SkimmerOn && _engine.Tci != null && _engine.VfoOutsideIq;
+            _decSdr.Content = outside ? Lang.T("DEC SDR: VFO fuori banda", "DEC SDR: VFO out of band") : "DEC SDR";
+            if (outside) _decSdr.Foreground = Brushes.Orange;
+            else if (_s.DecodeFromSdr && !_engine.SdrDecoding) _decSdr.Foreground = Brushes.Gray;
             else _decSdr.ClearValue(TemplatedControl.ForegroundProperty);
         }
 
@@ -131,7 +163,7 @@ namespace HfSunSdr.App
             _sdrVol.Value = _s.SdrAudioVolume;
             _sdrNr.IsChecked = _s.SdrAudioNr;
             _sdrNrLevel.Value = _s.SdrAudioNrLevel;
-            foreach (var c in new Control[] { _sdrMute, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrVol }) c.IsVisible = _s.SdrAudioOn;
+            foreach (var c in new Control[] { _sdrSpk, _sdrMute, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrVol }) c.IsVisible = _s.SdrAudioOn;
             _sdrNrLevel.IsVisible = _s.SdrAudioOn && _s.SdrAudioNr;
             _sdrSync = false;
         }
@@ -331,6 +363,7 @@ namespace HfSunSdr.App
                 var old = (_s.Radio, _s.TciHost, _s.TciPort, _s.Receiver, _s.FlexHost, _s.FlexPort, _s.FlexSlice, _s.DaxChannel, _s.IcomPort, (_s.YaesuCatPort, _s.YaesuCatVia, _s.YaesuBaud, _s.YaesuKeyPort, _s.YaesuKeyRts, _s.YaesuPtt, _s.YaesuKeyerMemory, _s.YaesuAudio, _s.YaesuIqDevice, _s.YaesuSdrCenterHz, _s.YaesuSdrCalHz, _s.HpsdrHost, _s.HpsdrProtocol));
                 var oldRsp = (_s.RspLna, _s.RspGainReduction, _s.RspAgc, _s.RspPpm, _s.RspNotch);
                 var oldCat = (_s.CatActive, _s.CatPort, _s.CatBaud, _s.CatId, _s.CatAutoSend);
+                bool oldLotw = _s.LotwUsers;
                 string oldScp = _s.ScpPath, oldLang = _s.Language, oldLog = LogFilePath();
                 int oldIq = _s.IqRate;
                 var sw = new SettingsWindow(_s) { LivePreview = ApplyLook, Topmost = Topmost };
@@ -347,10 +380,11 @@ namespace HfSunSdr.App
                     else if (oldRsp != (_s.RspLna, _s.RspGainReduction, _s.RspAgc, _s.RspPpm, _s.RspNotch)) { _engine.AutoLna.Reset(); _engine.ApplyRspOptions(); UpdateLnaLabel(); }
                     // nuova larghezza di banda dello skimmer: subito, senza spegnerlo e riaccenderlo
                     else if (oldIq != _s.IqRate && _engine.SkimmerOn) _engine.SetSkimmer(true);
+                    if (_engine.Tci is HfSunSdr.Yaesu.YaesuClient ycc) ycc.SetCenterMode(_s.IqCenterMode, _s.IqFixedCenterHz);
                     _engine.StartSpotServer();
                     if (oldCat != (_s.CatActive, _s.CatPort, _s.CatBaud, _s.CatId, _s.CatAutoSend)) _engine.StartCat();
                     _engine.StartCluster(); _cluster.IsChecked = _s.ClusterOn;
-                    if (oldScp != _s.ScpPath) _engine.LoadCalls();
+                    if (oldScp != _s.ScpPath || oldLotw != _s.LotwUsers) _engine.LoadCalls();
                     if (oldLog != LogFilePath()) ReloadWorked();
                     UpdateContestLook(); UpdateLabels(); UpdateSkimmer();
                     foreach (var (bb, rr) in _bwButtons) bb.IsChecked = rr == _s.IqRate;
@@ -553,6 +587,11 @@ namespace HfSunSdr.App
                 else _s.SdrAudioAgcSpeed = Math.Max(1, _s.SdrAudioAgcSpeed) + 1;
                 _dirty = true; SyncSdrBar();
             };
+            _sdrSpk.Content = _sdrSpkIcon;
+            SyncSpeaker();
+            ToolTip.SetTip(_sdrSpk, Lang.T("Monitor (suono dall'SDR): acceso, si sente dal PC la frequenza del VFO A presa dal flusso IQ, e il suono segue la manopola; se segui una stazione dello skimmer si sente quella. Lo stesso del Monitor nel menu di una riga dello skimmer",
+                "Monitor (sound from the SDR): on, the VFO A frequency is heard from the PC, taken from the IQ stream, and the sound follows the dial; if you follow a skimmer station you hear that one. The same as Monitor in the menu of a skimmer row"));
+            _sdrSpk.Click += (_, _) => ToggleSpeaker();
             ToolTip.SetTip(_sdrMute, Lang.T("Suono dall'SDR muto / acceso (il volume resta quello scelto)", "Sound from the SDR muted / on (the volume stays as set)"));
             _sdrMute.Click += (_, _) => { _s.SdrAudioMute = _sdrMute.IsChecked == true; _dirty = true; SyncSdrBar(); };
             ToolTip.SetTip(_sdrNr, Lang.T("NR: riduzione del rumore a rete neurale (HamNoise, modello CW) sul suono dall'SDR. Solo per l'ascolto: il decodificatore riceve sempre il segnale vero. Usa circa mezzo core del processore e aggiunge circa 60 ms di ritardo. Il cursore accanto dice quanto",
@@ -577,7 +616,7 @@ namespace HfSunSdr.App
             SyncDecSdr();
             var sdrGap = new Border { Width = 8 };
             var decGap = new Border { Width = 8 };
-            tools.Children.AddRange(new Control[] { _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrNrLevel, sdrGap, _decSdr, _decWidth, decGap, whiteLabel, _white, _cluster, _afc, rec, clear });
+            tools.Children.AddRange(new Control[] { _sdrSpk, _sdrMute, _sdrVol, _sdrLabel, _sdrFilter, _sdrAgc, _sdrNr, _sdrNrLevel, sdrGap, _decSdr, _decWidth, decGap, whiteLabel, _white, _cluster, _afc, rec, clear });
             // DX Alert, Pile Up e Contest stanno nella riga sotto la barra (a sinistra), sia in Decodifica sia in Skimmer
             foreach (var mb in new TemplatedControl[] { _hunt, _pileBtn, _contest, _b599 }) mb.FontSize = 10;
             _modeBox.Children.AddRange(new Control[] { _hunt, _pileBtn, _contest, _b599 });
@@ -616,7 +655,7 @@ namespace HfSunSdr.App
                 var freq = Cell("Freq", 1, Brushes.LightSkyBlue);
                 freq.Bind(TextBlock.ForegroundProperty, new Binding("FreqBrush"));
                 g.Children.Add(freq);
-                var call = Cell("Call", 2, Brushes.Gold);
+                var call = Cell("CallText", 2, Brushes.Gold);
                 call.FontWeight = FontWeight.Bold;
                 call.Bind(TextBlock.ForegroundProperty, new Binding("CallBrush"));
                 call.Bind(TextBlock.TextDecorationsProperty, new Binding("CallDecorations"));
@@ -787,7 +826,7 @@ namespace HfSunSdr.App
             ToolTip.SetTip(_only599, Lang.T("Mostra solo le stazioni che danno un rapporto RST: 599, 5NN, 579, 57N, 559, 449… (insieme a «CQ only»: chi chiama CQ o dà il rapporto)", "Shows only stations giving an RST report: 599, 5NN, 579, 57N, 559, 449… (together with \"CQ only\": those calling CQ or giving the report)", "Muestra solo las estaciones que dan un reporte RST: 599, 5NN, 579, 57N, 559, 449… (junto con «CQ only»: las que llaman CQ o dan el reporte)", "N'affiche que les stations qui donnent un report RST : 599, 5NN, 579, 57N, 559, 449… (avec « CQ only » : celles qui appellent CQ ou donnent le report)", "Показывает только станции, дающие рапорт RST: 599, 5NN, 579, 57N, 559, 449… (вместе с «CQ only»: дающие CQ или рапорт)", "Zeigt nur Stationen, die einen RST-Rapport geben: 599, 5NN, 579, 57N, 559, 449… (zusammen mit „CQ only“: CQ-Rufer oder Rapport)"));
             _only599.Click += (_, _) => { _s.SkimOnly599 = _only599.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             _onlyCalls = new ToggleButton { Content = "Trust", IsChecked = s.SkimTrust, FontSize = 10, Padding = new Thickness(6, 1), Margin = new Thickness(0, 0, 3, 0) };
-            ToolTip.SetTip(_onlyCalls, Lang.T("Trust: mostra solo le righe decodificate bene (nominativo affidabile, oppure testo leggibile secondo la sicurezza di DeepCW e le parole sensate). Spento: si vedono tutte", "Trust: shows only well decoded rows (trusted callsign, or readable text by DeepCW confidence and sensible words). Off: all rows are shown", "Trust: muestra solo las filas bien decodificadas (indicativo fiable, o texto legible según la seguridad de DeepCW y las palabras con sentido). Apagado: se ven todas", "Trust : n'affiche que les lignes bien décodées (indicatif fiable, ou texte lisible selon la confiance de DeepCW et les mots sensés). Éteint : toutes les lignes s'affichent", "Trust: показывает только хорошо декодированные строки (надёжный позывной или читаемый текст по уверенности DeepCW и осмысленным словам). Выкл.: видны все", "Trust: zeigt nur gut dekodierte Zeilen (verlässliches Rufzeichen oder lesbarer Text nach DeepCW-Sicherheit und sinnvollen Wörtern). Aus: alle Zeilen sichtbar"));
+            ToolTip.SetTip(_onlyCalls, _trustTip = Lang.T("Trust: mostra solo le righe decodificate bene (nominativo affidabile, oppure testo leggibile secondo la sicurezza di DeepCW e le parole sensate). Spento: si vedono tutte", "Trust: shows only well decoded rows (trusted callsign, or readable text by DeepCW confidence and sensible words). Off: all rows are shown", "Trust: muestra solo las filas bien decodificadas (indicativo fiable, o texto legible según la seguridad de DeepCW y las palabras con sentido). Apagado: se ven todas", "Trust : n'affiche que les lignes bien décodées (indicatif fiable, ou texte lisible selon la confiance de DeepCW et les mots sensés). Éteint : toutes les lignes s'affichent", "Trust: показывает только хорошо декодированные строки (надёжный позывной или читаемый текст по уверенности DeepCW и осмысленным словам). Выкл.: видны все", "Trust: zeigt nur gut dekodierte Zeilen (verlässliches Rufzeichen oder lesbarer Text nach DeepCW-Sicherheit und sinnvollen Wörtern). Aus: alle Zeilen sichtbar"));
             _onlyCalls.Click += (_, _) => { _s.SkimTrust = _onlyCalls.IsChecked == true; _dirty = true; _skimFilterEpoch++; UpdateSkimmer(); };
             DockPanel.SetDock(_onlyCalls, Dock.Right);
             DockPanel.SetDock(_onlyNew, Dock.Right);
@@ -1072,6 +1111,30 @@ namespace HfSunSdr.App
         private HfSunSdr.Dsp.SkimmerJournal? _journal;
         private long _journalCenter;
         private HashSet<int> _journalIds = new();
+        private readonly HfSunSdr.Dsp.SkimmerRowGate _rowGate = new();
+        private string _trustTip = "", _trustTipNow = "";
+        private long _trustTipTicks;
+
+        /// <summary>Nel suggerimento di «Trust»: i segnali nascosti adesso (i più forti per primi) e perché.</summary>
+        private void ShowHidden(List<(HfSunSdr.Dsp.SkimmerChannel C, string Why, string Text)> hidden)
+        {
+            if (Environment.TickCount64 - _trustTipTicks < 1500) return;
+            _trustTipTicks = Environment.TickCount64;
+            string tip = _trustTip;
+            if (hidden.Count > 0)
+            {
+                hidden.Sort((a, b) => b.C.SnrDb.CompareTo(a.C.SnrDb));
+                tip += "\n\n" + Lang.T($"Nascosti adesso: {hidden.Count}", $"Hidden now: {hidden.Count}");
+                foreach (var (c, why, text) in hidden.Take(15))
+                {
+                    string reason = why == "noise" ? Lang.T("rumore", "noise") : why == HfSunSdr.Dsp.SkimmerRowGate.Wait ? Lang.T("sta entrando", "coming in") : Lang.T("testo incerto", "unsure text");
+                    tip += $"\n{Qrg(c.FrequencyHz)}  {c.SnrDb:0} dB  {reason}: {HfSunSdr.Dsp.SkimmerJournal.OneLine(text, 45)}";
+                }
+            }
+            if (tip == _trustTipNow) return;
+            _trustTipNow = tip;
+            ToolTip.SetTip(_onlyCalls, tip);
+        }
         private static string JournalFolder => System.IO.Path.Combine(Engine.LogFolder, "Skimmer");
 
         /// <summary>Il giornale delle stazioni: si apre alla prima stazione, scrive i cambi (stazioni, centro).</summary>
@@ -1199,23 +1262,27 @@ namespace HfSunSdr.App
         private long _monHz, _monRadioHz;
         private string _monCall = "";
         private bool _monFromQsy, _monOfFollow;
+        private bool _monOfVfo;   // acceso con l'altoparlante: segue il VFO A, non una stazione
         private int _lastGaps, _lastDrops, _lastSkipped;
 
         /// <summary>Si sente dall'SDR la stazione a <paramref name="hz"/> (al posto di quella di prima).</summary>
-        private void StartMonitor(long hz, int id, string call, bool fromQsy, bool ofFollow)
+        private void StartMonitor(long hz, int id, string call, bool fromQsy, bool ofFollow, bool ofVfo = false)
         {
             if (!_s.SdrAudioOn) return;
+            if (_monOfVfo && _monHz != 0 && fromQsy) return;   // già sul VFO A: dopo la QSY il suono ci va da sé
             _engine.ListenHz = hz;
             _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
             _engine.MonitorLost = false;
             _engine.MonitorId = id;
             if (_engine.StartSdrAudio() is { } err)
             {
-                _engine.MonitorId = 0; _engine.ListenHz = 0; _monHz = 0;
+                _engine.MonitorId = 0; _engine.ListenHz = 0; _monHz = 0; _monOfVfo = false;
+                SyncSpeaker();
                 Log(Lang.T("Suono dall'SDR: ", "Sound from the SDR: ") + err);
                 return;
             }
-            _monHz = hz; _monCall = call ?? ""; _monFromQsy = fromQsy; _monOfFollow = ofFollow;
+            _monHz = hz; _monCall = call ?? ""; _monFromQsy = fromQsy; _monOfFollow = ofFollow; _monOfVfo = ofVfo;
+            SyncSpeaker();
             _monRadioHz = fromQsy ? hz : _engine.Tci?.FreqA ?? 0;
             Log(Lang.T($"Monitor {Qrg(hz)} {_monCall}: suono dall'SDR su «{_engine.SdrAudioDevice}»", $"Monitor {Qrg(hz)} {_monCall}: sound from the SDR on \"{_engine.SdrAudioDevice}\""));
         }
@@ -1228,7 +1295,8 @@ namespace HfSunSdr.App
             _engine.MonitorId = 0;
             _engine.ListenHz = 0;
             _engine.StopSdrAudio();
-            _monHz = 0; _monOfFollow = false; _monFromQsy = false;
+            _monHz = 0; _monOfFollow = false; _monFromQsy = false; _monOfVfo = false;
+            SyncSpeaker();
             if (why != null) Log(Lang.T($"Monitor {Qrg(was)} fermato: {why}", $"Monitor {Qrg(was)} stopped: {why}"));
         }
 
@@ -1249,7 +1317,8 @@ namespace HfSunSdr.App
             if (r.FrequencyHz <= 0) return;
             StopListen(null);
             StartMonitor(r.FrequencyHz, r.Id, r.Call, fromQsy: true, ofFollow: false);   // la stazione si sente anche dall'SDR
-            if (!string.IsNullOrEmpty(r.Call))
+            // uno incerto («E2A?») non va nella casella: da lì finirebbe nelle macro trasmesse
+            if (!string.IsNullOrEmpty(r.Call) && r.CallText == r.Call)
             {
                 _call!.Text = r.Call;
                 // il nominativo anche negli appunti, pronto da incollare (log, QRZ, cluster)
@@ -1259,7 +1328,10 @@ namespace HfSunSdr.App
             // poi continua la decodifica dal vivo (lo skimmer resta acceso dietro, l'elenco non si perde)
             // con il cambio di frequenza lo schermo si pulisce (se l'opzione è accesa) e riparte dal testo dello skimmer
             if (_s.ClearOnQsy && Math.Abs((_engine.Tci?.FreqA ?? 0) - r.FrequencyHz) >= QsyMinHz) ClearDecode();
-            CopyFromSkimmer(r.FrequencyHz, r.Call, r.FullText);
+            // un altro doppio clic sulla stessa stazione: il suo testo è già sullo schermo, e quello dal vivo viene dopo
+            bool already = _copiedHead.Length > 0 && Math.Abs(_copiedHz - r.FrequencyHz) <= 60 && Math.Abs((_engine.Tci?.FreqA ?? 0) - r.FrequencyHz) < QsyMinHz
+                && _rxText.ToString().Contains(_copiedHead, StringComparison.Ordinal);
+            if (!already) CopyFromSkimmer(r.FrequencyHz, r.CallText, r.FullText);
             ShowTab(0);
             _rxScroll.ScrollToEnd();
             if (_engine.Tci != null)
@@ -1271,11 +1343,15 @@ namespace HfSunSdr.App
             }
 
         /// <summary>Aggiunge allo schermo di decodifica il testo che lo skimmer aveva già decodificato su quella frequenza.</summary>
+        private long _copiedHz;
+        private string _copiedHead = "";
+
         private void CopyFromSkimmer(long hz, string? call, string text)
         {
             string head = Lang.T($"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} dallo skimmer]", $"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} from the skimmer]", $"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} desde el skimmer]", $"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} depuis le skimmer]", $"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} из скиммера]", $"[{Qrg(hz)}{(string.IsNullOrEmpty(call) ? "" : " " + call)} vom Skimmer]");
             if (_rxText.Length > 0 && _rxText[^1] != '\n') _rxText.Append('\n');
             _rxText.Append(head).Append(' ').Append(text.Trim()).Append('\n');
+            _copiedHz = hz; _copiedHead = $"[{Qrg(hz)}";   // solo la frequenza: il nominativo può cambiare fra un doppio clic e l'altro
             _rxPending.Text = "";
             RenderRx();
             _wf.ClearChars();
@@ -1566,7 +1642,10 @@ namespace HfSunSdr.App
 
         private static readonly IBrush ScpBrush = new SolidColorBrush(Color.FromRgb(255, 165, 40));
         private string _rxShown = "";
-        private readonly List<(int start, int end, string call)> _scpHits = new();
+        private readonly List<(int start, int end, string call, bool known)> _scpHits = new();
+        /// <summary>Un nominativo che non è nel database ma è scritto uguale almeno due volte nel testo (9K2MU).</summary>
+        private static readonly IBrush RepeatBrush = new SolidColorBrush(Color.FromRgb(120, 220, 120));
+        private readonly HashSet<string> _rxRepeated = new(StringComparer.Ordinal);
 
         /// <summary>
         /// Riscrive il testo decodificato: le parole che sono nominativi del database (MASTER.SCP, MASTER.DTA o
@@ -1577,6 +1656,7 @@ namespace HfSunSdr.App
             string raw = _rxText.ToString();
             var shown = new StringBuilder(raw.Length);
             _scpHits.Clear();
+            HfSunSdr.Morse.CallRepair.Repeated(RxOnly(raw), _rxRepeated);
             var inl = _rx.Inlines!;
             inl.Clear();
             // i tratti trasmessi (tra TxStart e TxEnd) in rosso, il resto con i nominativi del database in arancione
@@ -1627,10 +1707,12 @@ namespace HfSunSdr.App
                         last = i;
                         continue;
                     }
-                    if (db == null || w.Length < 3 || !w.Any(char.IsAsciiDigit) || !w.Any(char.IsAsciiLetter) || !db.Contains(w)) continue;
+                    if (db == null || w.Length < 3 || !w.Any(char.IsAsciiDigit) || !w.Any(char.IsAsciiLetter)) continue;
+                    bool known = db.Contains(w);
+                    if (!known && !_rxRepeated.Contains(w)) continue;
                     if (s > last) inl.Add(new Avalonia.Controls.Documents.Run(text[last..s]));
-                    inl.Add(new Avalonia.Controls.Documents.Run(text[s..i]) { Foreground = ScpBrush, FontWeight = FontWeight.Bold });
-                    _scpHits.Add((at + s, at + i, w));
+                    inl.Add(new Avalonia.Controls.Documents.Run(text[s..i]) { Foreground = known ? ScpBrush : RepeatBrush, FontWeight = FontWeight.Bold });
+                    _scpHits.Add((at + s, at + i, w, known));
                     last = i;
                 }
             }
@@ -1670,6 +1752,7 @@ namespace HfSunSdr.App
                 if (at >= h.start && at <= h.end)
                 {
                     _call!.Text = h.call;
+                    if (!h.known) { Flash(Lang.T($"✓ {h.call} (ripetuto nel testo, non è nel database)", $"✓ {h.call} (repeated in the text, not in the database)"), 5); return; }
                     Flash(Lang.T($"✓ {h.call} (dal database nominativi)", $"✓ {h.call} (from the callsign database)", $"✓ {h.call} (de la base de datos de indicativos)", $"✓ {h.call} (de la base d'indicatifs)", $"✓ {h.call} (из базы позывных)", $"✓ {h.call} (aus der Rufzeichen-Datenbank)"), 4);
                     return;
                 }
@@ -1751,7 +1834,8 @@ namespace HfSunSdr.App
                 if (ch != null)
                 {
                     string text = ch.Text.Trim();
-                    CopyFromSkimmer(ch.FrequencyHz, _engine.CallOf(ch, text), text);
+                    var (cc, sure) = _engine.CallInfo(ch, text);
+                    CopyFromSkimmer(ch.FrequencyHz, cc != null && !sure ? cc + "?" : cc, text);
                 }
                 Log(Lang.T($"Nuova frequenza {Qrg(f)}: schermo pulito", $"New frequency {Qrg(f)}: screen cleared", $"Nueva frecuencia {Qrg(f)}: pantalla borrada", $"Nouvelle fréquence {Qrg(f)} : écran effacé", $"Новая частота {Qrg(f)}: экран очищен", $"Neue Frequenz {Qrg(f)}: Anzeige gelöscht") + (ch != null ? Lang.T(", testo dallo skimmer", ", text from the skimmer", ", texto desde el skimmer", ", texte depuis le skimmer", ", текст из скиммера", ", Text vom Skimmer") : ""));
             }
@@ -1929,7 +2013,12 @@ namespace HfSunSdr.App
 
             if (_engine.ListenEnded) StopListen(Lang.T("la stazione non c'è più", "the station is gone"));
             // la stazione seguita: lo skimmer ne affina la frequenza, il suono la segue; il tono è quello della radio
-            if (_monHz != 0 && _ticks % 5 == 2 && _engine.Skimmer is { } lsk)
+            if (_monHz != 0 && _monOfVfo)
+            {
+                if (_engine.Tci?.FreqA is long vfo && vfo > 0) _engine.ListenHz = _monHz = vfo;
+                if (_ticks % 5 == 2) _engine.SdrAudioPitch = _engine.RadioPitch(out _) ?? _s.PitchHz;
+            }
+            else if (_monHz != 0 && _ticks % 5 == 2 && _engine.Skimmer is { } lsk)
             {
                 HfSunSdr.Dsp.SkimmerChannel? mc = null;
                 var chs = lsk.Channels;
@@ -2359,19 +2448,22 @@ namespace HfSunSdr.App
             var cty = _engine.Cty;
             string band = CurrentBand();
             var stationCalls = new Dictionary<int, string>();
+            var hidden = new List<(HfSunSdr.Dsp.SkimmerChannel C, string Why, string Text)>();
             foreach (var c in chans)
             {
                 if (c.CharCount < 3) continue;   // niente righe per i segnali che non hanno ancora dato testo
                 string text0 = c.Text;
-                string? call0 = _engine.CallOf(c, text0.Trim());
+                string text = text0.Trim();
+                var (call0, sure) = _engine.CallInfo(c, text);
                 if (call0 != null) stationCalls[c.Id] = call0;
                 // righe di solo rumore («I EI EEE EE IE») e «Trust»: si decide all'ingresso. Una riga già mostrata resta
                 // finché il segnale c'è (in pausa diventa grigia): il punteggio guarda gli ultimi caratteri e, con la
                 // parola che sta arrivando a metà, la riga spariva e tornava mentre la stazione trasmetteva
                 bool shown = _rowById.TryGetValue(c.Id, out var had) && had.FilterEpoch == _skimFilterEpoch;
-                if (HfSunSdr.Dsp.SkimmerRowFilter.HideReason(c, text0.Trim(), call0, _engine.Calls, _s.SkimTrust, shown || _journalIds.Contains(c.Id)) is { } why)
+                if (_rowGate.HideReason(c, text, call0, sure, _engine.Calls, _s.SkimTrust, shown || _journalIds.Contains(c.Id), Environment.TickCount64) is { } why)
                 {
                     if (why == "noise") stationCalls.Remove(c.Id);
+                    hidden.Add((c, why, text));
                     continue;
                 }
                 real.Add(c.Id);
@@ -2393,12 +2485,12 @@ namespace HfSunSdr.App
                 r.FrequencyHz = c.FrequencyHz;
                 r.Freq = Qrg(c.FrequencyHz);
                 r.FreqBrush = OnStationBrush(c.FrequencyHz);
-                string text = c.Text.Trim();
-                string? call = _engine.CallOf(c, text);
+                string? call = call0;
                 r.Call = call ?? "";
                 r.IsDx = _dx.Length > 0 && (call == _dx || System.Text.RegularExpressions.Regex.IsMatch(text.Length > 80 ? text[^80..] : text, $@"(?<![A-Z0-9/]){System.Text.RegularExpressions.Regex.Escape(_dx)}(?![A-Z0-9/])"));
                 if (r.IsDx)
                 {
+                    sure |= call != _dx;   // non era il nominativo scelto: è scritto così nel testo
                     call = _dx; r.Call = _dx;
                     // DX Alert sentito (la prima volta o su un'altra frequenza): la striscia scorre finché il DX è a un quarto
                     // da sinistra (a destra resta posto per chi chiama UP)
@@ -2409,6 +2501,7 @@ namespace HfSunSdr.App
                     }
                     _dxHz = c.FrequencyHz; _dxSeen = DateTime.UtcNow;
                 }
+                r.CallText = call == null ? "" : sure ? call : call + "?";
                 r.Locked = _engine.LockedCall(c.FrequencyHz) != null;
                 r.NormalBrush = (call != null ? WorkedBrush(call) : null) ?? Brushes.Gold;
                 r.CallBrush = r.IsDx ? DxCallBrush : r.NormalBrush;
@@ -2422,7 +2515,7 @@ namespace HfSunSdr.App
                 r.RowOpacity = c.Paused ? 0.45 : 1;
                 {
                     var since = DateTime.UtcNow - c.CreatedUtc;
-                    string head = (call ?? "?") + (r.Country.Length > 0 ? " · " + r.Country : "") + "\n"
+                    string head = (call ?? "?") + (call != null && !sure ? Lang.T(" (incerto: il testo non lo conferma ancora, niente spot)", " (unsure: not confirmed by the text yet, no spot)") : "") + (r.Country.Length > 0 ? " · " + r.Country : "") + "\n"
                         + $"{Qrg(c.FrequencyHz)} kHz · {c.SnrDb:0} dB · {c.Wpm:0} WPM" + (c.HasDeep || c.DeepStream != null ? " · DeepCW" : "")
                         + Lang.T($" · si sente dalle {c.CreatedUtc:HH:mm} UTC ({(int)since.TotalMinutes} min)", $" · heard since {c.CreatedUtc:HH:mm} UTC ({(int)since.TotalMinutes} min)")
                         + (c.Paused ? Lang.T($" · in pausa da {(int)(DateTime.UtcNow - c.LastTextUtc).TotalSeconds} s", $" · paused for {(int)(DateTime.UtcNow - c.LastTextUtc).TotalSeconds} s") : "")
@@ -2431,6 +2524,7 @@ namespace HfSunSdr.App
                     r.Tip = head + "\n\n" + body + "\n\n" + Lang.T("Doppio clic: la radio va qui. Clic destro: QRZ.com, Block", "Double-click: the radio goes here. Right-click: QRZ.com, Block");
                 }
                 if (c.Paused) continue;   // in pausa: niente spot (la stazione tace)
+                if (!sure) continue;      // nominativo non confermato dal testo: niente spot
                 if (call != null) _engine.SpotServer?.Spot(c.FrequencyHz, call, c.SnrDb, c.Wpm, text.Contains("CQ"));
                 if (call != null && AppSettings.InExpert(_s.SpotsWhere) && _engine.Tci?.Ready == true && (!_spotted.TryGetValue(c.Id, out var sc) || sc != call))
                 {
@@ -2441,6 +2535,8 @@ namespace HfSunSdr.App
                 }
             }
             _journalIds = real;
+            _rowGate.Keep(new HashSet<int>(chans.Select(c => c.Id)));
+            ShowHidden(hidden);
             UpdateJournal(sk, chans.Where(c => real.Contains(c.Id)).ToList());
             for (int i = _rows.Count - 1; i >= 0; i--)
                 if (!seen.Contains(_rows[i].Id)) { _rowById.Remove(_rows[i].Id); _spotted.Remove(_rows[i].Id); _rows.RemoveAt(i); }
@@ -2475,7 +2571,7 @@ namespace HfSunSdr.App
             int logs = _engine.SpotServer?.ClientCount ?? 0;
             int deepN = sk.DeepChannelCount;
             MeasureCpu();
-            _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (sk.PausedCount is int pz && pz > 0 ? Lang.T($" · {pz} in pausa", $" · {pz} paused", $" · {pz} en pausa", $" · {pz} en pause", $" · на паузе: {pz}", $" · {pz} pausiert") : "") + CpuText() + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");
+            _skimInfo.Text = Lang.T($"{_rows.Count} stazioni · {sk.SampleRate / 1000} kHz · {chans.Count} segnali", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signals", $"{_rows.Count} estaciones · {sk.SampleRate / 1000} kHz · {chans.Count} señales", $"{_rows.Count} stations · {sk.SampleRate / 1000} kHz · {chans.Count} signaux", $"{_rows.Count} станций · {sk.SampleRate / 1000} кГц · {chans.Count} сигналов", $"{_rows.Count} Stationen · {sk.SampleRate / 1000} kHz · {chans.Count} Signale") + (deepN > 0 ? $" ({deepN} DeepCW)" : "") + (sk.PausedCount is int pz && pz > 0 ? Lang.T($" · {pz} in pausa", $" · {pz} paused", $" · {pz} en pausa", $" · {pz} en pause", $" · на паузе: {pz}", $" · {pz} pausiert") : "") + (_s.SkimTrust && hidden.Count > 0 ? Lang.T($" · Trust: {hidden.Count} nascosti", $" · Trust: {hidden.Count} hidden") : "") + CpuText() + (logs > 0 ? Lang.T($" · {logs} log collegati", $" · {logs} loggers connected", $" · {logs} programas de log conectados", $" · {logs} logiciels de log connectés", $" · подключено журналов: {logs}", $" · {logs} Logprogramme verbunden") : "");
         }
 
         /// <summary>Il file .adi dei QSO: quello scelto in ⚙ oppure Documenti › CWKey › cwkey.adi.</summary>

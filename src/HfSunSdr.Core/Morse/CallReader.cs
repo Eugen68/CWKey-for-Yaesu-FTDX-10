@@ -147,6 +147,8 @@ namespace HfSunSdr.Morse
                 var w = winners.TryGetValue(gb, out var prev) ? prev : (sites: 0, score: 0.0, known, margin: 0.0);
                 winners[gb] = (w.sites + g.Count, w.score + gs, known, Math.Max(w.margin, gs - second));
                 if (!known && seen < 1) winners.Remove(gb);
+                // corto e mai letto proprio così: quasi ogni pezzo di rumore è a un punto da un «E2A» noto
+                if (known && seen < 1 && gb.Length <= CallDatabase.ShortCall) winners.Remove(gb);
             }
             Result? best = null; double bestRank = double.NegativeInfinity;
             foreach (var kv in winners)
@@ -192,6 +194,21 @@ namespace HfSunSdr.Morse
                 words.Add((sb.ToString(), i, j));
                 i = j + 1;
             }
+            // «F6 BI I»: un nominativo spezzato in più pezzi è una parola sola
+            var groups = CallRepair.Join(words.ConvertAll(x => x.w), _db);
+            if (groups.Count < words.Count)
+            {
+                var joined = new List<(string w, int i, int j)>(groups.Count);
+                int at = 0;
+                foreach (int n in groups)
+                {
+                    string w = words[at].w;
+                    for (int k = 1; k < n; k++) w += words[at + k].w;
+                    joined.Add((w, words[at].i, words[at + n - 1].j));
+                    at += n;
+                }
+                words = joined;
+            }
             int last = spans.Count > 0 ? spans[^1].End : 0;
             int minFrame = Math.Max(minFrame0, last - (int)(WindowSeconds * DeepCwStream.FramesPerSecond));
             var res = new List<Occurrence>();
@@ -205,6 +222,8 @@ namespace HfSunSdr.Morse
                 for (int glue = 0; glue <= 1; glue++)
                 {
                     if (glue == 1 && (k + 1 >= words.Count || words[k].w.Length + words[k + 1].w.Length > 9 || words[k + 1].w.Length > 6)) continue;
+                    // «K 5NN» non è K5NN: un rapporto non si unisce alla parola davanti
+                    if (glue == 1 && (Rst.IsReport(words[k + 1].w) || words[k + 1].w.StartsWith("5NN", StringComparison.Ordinal))) continue;
                     int ci = words[k].i, cj = glue == 1 ? words[k + 1].j : words[k].j;
                     string w = glue == 1 ? words[k].w + words[k + 1].w : words[k].w;
                     // TEST, CQ, TU… attaccati davanti o dietro si tolgono
@@ -219,6 +238,8 @@ namespace HfSunSdr.Morse
                         }
                     }
                     if (w.Length < 3 || w.Length > 10) continue;
+                    // «R5NN 28»: un rapporto, anche se somiglia a W5NN che esiste
+                    if (CallContext.IsReport(w, k > 0 ? words[k - 1].w : "", k + 1 + glue < words.Count ? words[k + 1 + glue].w : "")) continue;
                     if (spans[cj].End > completeFrame) continue;   // la parola unita alla vicina non è ancora finita
                     var key = (spans[ci].Start, spans[cj].End, w);
                     if (_occCache.TryGetValue(key, out var cached))
@@ -295,7 +316,7 @@ namespace HfSunSdr.Morse
         {
             var list = new List<string>();
             if (_db == null) return list;
-            void Add(string c) { if (c.Length >= 3 && LooksLikeCall(c) && _db.Contains(c) && !list.Contains(c)) list.Add(c); }
+            void Add(string c) { if (c.Length >= 3 && LooksLikeCall(c) && _db.InMain(c) && !list.Contains(c)) list.Add(c); }
             Add(b);
             for (int i = 0; i < b.Length; i++)
             {

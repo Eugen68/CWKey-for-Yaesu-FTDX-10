@@ -17,13 +17,23 @@ namespace HfSunSdr.Morse
     /// </summary>
     public sealed class CallDatabase
     {
-        private readonly Dictionary<string, int> _rate = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _rate;
+        /// <summary>Altri nominativi che esistono (LoTW): valgono per quelli letti proprio così, mai per correggere o indovinare.</summary>
+        private readonly HashSet<string>? _others;
         public int Count => _rate.Count;
+        public int OtherCount => _others?.Count ?? 0;
         public string Path { get; }
 
-        private CallDatabase(string path) { Path = path; }
+        private CallDatabase(string path) { Path = path; _rate = new(StringComparer.Ordinal); }
+        private CallDatabase(CallDatabase main, HashSet<string>? others) { Path = main.Path; _rate = main._rate; _others = others; }
 
-        public bool Contains(string call) => _rate.ContainsKey(Base(call));
+        /// <summary>Lo stesso database con in più i nominativi di <paramref name="others"/> (un oggetto nuovo: chi tiene risultati se ne accorge).</summary>
+        public CallDatabase WithOthers(HashSet<string>? others) => new(this, others);
+
+        /// <summary>Il nominativo esiste (SCP o LoTW).</summary>
+        public bool Contains(string call) { string b = Base(call); return _rate.ContainsKey(b) || _others?.Contains(b) == true; }
+        /// <summary>Il nominativo è nello SCP: solo questi si propongono al posto di una lettura diversa.</summary>
+        public bool InMain(string call) => _rate.ContainsKey(Base(call));
         /// <summary>Tutti i nominativi con la loro attività (per i banchi di prova).</summary>
         public IEnumerable<KeyValuePair<string, int>> All => _rate;
         public int Rate(string call) => _rate.TryGetValue(Base(call), out int r) ? r : 0;
@@ -145,6 +155,12 @@ namespace HfSunSdr.Morse
 
         private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
+        /// <summary>
+        /// Fino a questa lunghezza un nominativo vale solo se letto proprio così: quelli corti sono quasi tutti di contest, attivi
+        /// e vicini a qualunque pezzo di testo («E2U» → E2A, «E78CB» → E77C), quindi niente correzioni verso di loro.
+        /// </summary>
+        public const int ShortCall = 4;
+
         /// <summary>Attività minima del nominativo proposto come correzione.</summary>
         public int MinRateForCorrection { get; set; } = 50;
 
@@ -160,7 +176,7 @@ namespace HfSunSdr.Morse
             string? best = null; int bestR = 0, second = 0;
             void Try(string c)
             {
-                if (c == b || c == best || !_rate.TryGetValue(c, out int r)) return;
+                if (c == b || c == best || c.Length <= ShortCall || !_rate.TryGetValue(c, out int r)) return;
                 if (r > bestR) { second = bestR; bestR = r; best = c; }
                 else if (r > second) second = r;
             }

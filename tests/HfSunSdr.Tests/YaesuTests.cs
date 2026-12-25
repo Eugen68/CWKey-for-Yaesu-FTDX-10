@@ -923,6 +923,32 @@ namespace HfSunSdr.Tests
         }
 
         [Fact]
+        public void Centro_scelto_sul_VFO_o_fisso()
+        {
+            Assert.Equal(YaesuClient.FollowCenter(0, 7_012_000, 96000), YaesuClient.TargetCenter(0, 7_020_000, 0, 7_012_000, 96000, 0));
+            Assert.Equal(7_012_345, YaesuClient.TargetCenter(1, 0, 7_060_000, 7_012_345, 96000, 0));
+            Assert.Equal(7_060_000, YaesuClient.TargetCenter(1, 0, 7_060_000, 0, 96000, 0));   // VFO non ancora letto
+            Assert.Equal(7_020_000 - 50, YaesuClient.TargetCenter(2, 7_020_000, 0, 14_012_000, 96000, 50));
+        }
+
+        [Fact]
+        public void Il_centro_cambia_con_l_SDR_aperto()
+        {
+            var radio = new FakeFtdx10 { FA = 7_012_000 };
+            using var c = Connect(radio);
+            var rsp = new FakeRsp();
+            c.UseSdr(_ => rsp, 0, 50);
+            c.SetCenterMode(2, 7_020_000);
+            c.StartIqAsync(96000).Wait();
+            Assert.Equal(7_020_000 - 50, rsp.CenterHz);
+            Assert.Equal(7_020_000, c.IqCenterHz);      // con la correzione il centro vero è quello scritto
+            c.SetCenterMode(1, 0);
+            Assert.Equal(7_012_000, c.IqCenterHz);
+            c.SetCenterMode(0, 0);                      // il VFO è sulla riga del continuo: se ne allontana
+            Assert.True(Math.Abs(c.IqCenterHz - 7_012_000) > YaesuClient.DcGuardHz);
+        }
+
+        [Fact]
         public void SDRplay_accordato_sulla_frequenza_della_radio()
         {
             var radio = new FakeFtdx10 { FA = 7_012_000 };

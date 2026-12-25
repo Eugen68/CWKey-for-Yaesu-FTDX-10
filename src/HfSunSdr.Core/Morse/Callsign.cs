@@ -17,6 +17,25 @@ namespace HfSunSdr.Morse
         /// <summary>Il nominativo più probabile: preferisce quello dopo «DE» o ripetuto più volte; null se nessuno.</summary>
         public static string? Find(string text) => Find(text, null);
 
+        private static string WordBefore(string t, int i)
+        {
+            int e = i;
+            while (e > 0 && t[e - 1] == ' ') e--;
+            if (e == i) return "";   // attaccato a qualcos'altro («?W5NN»)
+            int s = e;
+            while (s > 0 && t[s - 1] != ' ') s--;
+            return t[s..e];
+        }
+
+        private static string WordAfter(string t, int i)
+        {
+            int s = i;
+            while (s < t.Length && t[s] == ' ') s++;
+            int e = s;
+            while (e < t.Length && t[e] != ' ') e++;
+            return t[s..e];
+        }
+
         /// <summary>
         /// Come <see cref="Find(string)"/>, con il database dei nominativi: un nominativo noto vale anche visto una
         /// volta sola, uno sconosciuto ma a un carattere da uno noto viene corretto, uno sconosciuto visto una volta
@@ -25,12 +44,14 @@ namespace HfSunSdr.Morse
         public static string? Find(string text, CallDatabase? db)
         {
             if (string.IsNullOrEmpty(text)) return null;
+            if (db != null) text = CallRepair.Fix(text, db);
             var counts = new Dictionary<string, int>();
             string? afterDe = null;
             foreach (Match m in Rx.Matches(text))
             {
                 string c = m.Value;
                 if (NotCalls.Contains(c) || c.Length < 3) continue;
+                if (CallContext.IsReport(c, WordBefore(text, m.Index), WordAfter(text, m.Index + m.Length))) continue;
                 // l'ultima parola può essere ancora in arrivo (EA4Z… di EA4ZZ): conta solo se l'ha già vista intera
                 if (m.Index + m.Length == text.Length && counts.Count > 0 && !counts.ContainsKey(c)) continue;
                 counts[c] = counts.TryGetValue(c, out int k) ? k + 1 : 1;

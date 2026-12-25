@@ -161,6 +161,8 @@ namespace HfSunSdr.Settings
         public double WaterfallSeconds { get; set; } = 10;
         /// <summary>File del database dei nominativi (SCP.DB di SQLite o MASTER.SCP di testo); vuoto = cerca da solo.</summary>
         public string ScpPath { get; set; } = "";
+        /// <summary>Usa anche l'elenco pubblico degli utenti LoTW, scaricato da lotw.arrl.org al massimo una volta la settimana.</summary>
+        public bool LotwUsers { get; set; } = true;
         /// <summary>0 = velocità di ricezione automatica.</summary>
         public int FixedRxWpm { get; set; }
         public double Intensity { get; set; } = 50;
@@ -295,6 +297,14 @@ namespace HfSunSdr.Settings
         public double SdrAudioAgcSeconds => SdrAudioAgcSpeed switch { 1 => 0.25, 3 => 3.0, _ => 1.0 };
         /// <summary>Suono dall'SDR muto (il volume resta quello scelto).</summary>
         public bool SdrAudioMute { get; set; }
+        /// <summary>Uscita dell'IQ dell'SDR per un altro programma: nome del cavo audio virtuale (vuoto: spenta).</summary>
+        public string IqOutDevice { get; set; } = "";
+        /// <summary>Uscita IQ con i canali scambiati (Q a sinistra, I a destra).</summary>
+        public bool IqOutSwap { get; set; }
+        /// <summary>Centro dell'SDR accordato dal programma: 0 segue il VFO lontano dalla riga del continuo, 1 sempre sul VFO, 2 fisso su <see cref="IqFixedCenterHz"/>.</summary>
+        public int IqCenterMode { get; set; }
+        /// <summary>Centro fisso dell'SDR in Hz (con <see cref="IqCenterMode"/> 2).</summary>
+        public long IqFixedCenterHz { get; set; }
         /// <summary>Riduzione del rumore a rete neurale (HamNoise) sul suono dall'SDR; solo per l'ascolto.</summary>
         public bool SdrAudioNr { get; set; }
         /// <summary>Quanto si sente il suono ripulito da NR (0–100 %, il resto è l'originale).</summary>
