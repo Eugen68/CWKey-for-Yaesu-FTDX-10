@@ -9,10 +9,12 @@ CWKey-YO9VA is YO9VA's version of CWKey, made for the **Yaesu FTDX10** with an S
 - **LNA and gain reduction per band**, changed live (**LNA − / +** next to OVL, no reconnect), and **auto LNA** (button **A**): one step up after frequent overload, back down after 5 minutes of quiet.
 - **Skimmer list**: frequencies accurate to a few Hz; the frequency turns **green** when the radio is on the station (±15 Hz) and **yellow** within ±50 Hz; **right-click** a row to look up the callsign on **QRZ.com**.
 - **Band strip and list work together**: hover a station mark on the band strip to see its frequency, callsign, country and last decoded text, and its row lights up in the list. Hover a row in the list and a **green triangle** under the strip points to that station. When the strip is zoomed in (mouse wheel), moving the mouse to the left or right edge scrolls it that way, and hovering a station that is off view scrolls to it, fast when far away and slowing down as it gets close.
-- **Enhanced decoding engine** from CWK PRO 1.4 (IZ0JNY and JI0VIF): callsigns re-read from the DeepCW probabilities against the callsign database, with repeats added up; QRN and key clicks cleaned before DeepCW; weak signals read only by DeepCW enter the skimmer list; **Trust** button in the skimmer (on by default) to show only rows with a trusted callsign or readable text.
+- **Enhanced decoding engine** from CWK PRO 1.4 (IZ0JNY and JI0VIF): callsigns re-read from the DeepCW probabilities against the callsign database, with repeats added up; QRN and key clicks cleaned before DeepCW; weak signals read only by DeepCW enter the skimmer list; **Trust** button in the skimmer (on by default) to show only rows with a trusted callsign or readable text (see [Trust](#callsigns-and-the-trust-filter)).
+- **Callsigns checked against the text**: split or misread callsigns are repaired from their repetitions, an unconfirmed one is shown with **?** and is not spotted, and the public **LoTW user list** recognises stations that are not in the contest database.
+- **IQ output to other programs**: the SDR IQ goes to a virtual audio cable for CW Skimmer, HDSDR or SDR Console while CWKey uses the same SDR (see [SDR IQ OUT](#iq-output-to-cw-skimmer-hdsdr-sdr-iq-out)).
 - **Skimmer extras**: the row callsign is the **run station** in split and pile-ups (right-click → **Block CALL** to keep your choice); rows stay put while a station is sending; **station journal** in `Documents\CWKey\Skimmer`; CPU and skimmer load in the skimmer bar with fewer DeepCW signals when the PC cannot keep up; your callsign **white on red**; peak hold on the band strip; richer row tooltip, **✕ Clear**, optional **CW segments only** filter.
 - **Follow a station on the SDR**: right-click a skimmer row → its live text goes to the decode window while the radio stays where it is.
-- **Sound from the SDR**: right-click a skimmer row → **Monitor** plays that station from the SDR (RSP or TRX-duo) on the PC sound card, without moving the radio; Follow and a QSY from the skimmer play it too. Filter 250 / 500 / 1000 Hz, AGC fast / medium / slow / off, volume and Mute in the decode bar. **NR** cleans the noise with the HamNoise neural network, strength 0–100 % (see [Noise reduction](#noise-reduction-with-hamnoise-nr)).
+- **Sound from the SDR**: right-click a skimmer row → **Monitor** plays that station from the SDR (RSP or TRX-duo) on the PC sound card, without moving the radio; Follow and a QSY from the skimmer play it too. Filter 250 / 500 / 1000 Hz, AGC fast / medium / slow / off, volume and Mute in the decode bar; the **speaker** button next to Mute plays VFO A from the SDR. **NR** cleans the noise with the HamNoise neural network, strength 0–100 % (see [Noise reduction](#noise-reduction-with-hamnoise-nr)).
 - **Pile Up on the FTDX10**: opens the split (VFO B 1 kHz up) and follows the 599s of the callers above the DX; **DX Alert** brings the station into view and blinks 3 times; right-click a callsign in the decode window → **Lookup on QRZ.com**.
 - **TRX-duo / Red Pitaya** on the network (HPSDR) as the SDR on the RF tap instead of the RSP; CWKey starts its HPSDR application by itself, protocol 1 or 2. **DEC SDR** on the Decode bar decodes VFO A straight from the SDR with a 500 / 250 / 150 Hz filter (see [TRX-duo](#trx-duo--red-pitaya-on-the-rf-tap)).
 - **IQ recording and playback**: **REC** records the RSP IQ to `Documents\CWKey\IQ`; a recorded WAV plays back through the skimmer, with pause.
@@ -102,6 +104,24 @@ Instead of the RSP, the RF tap of the FTDX10 can feed a **TRX-duo** (or any Red 
 - If the IQ stops for more than a second, the button turns **grey** and CWKey goes back to decoding from the radio until the IQ returns.
 - During TX the SDR signal is faded out in 5 ms and stays muted for 300 ms after TX, both for the decoder and for the SDR sound in the speaker, so the own signal is not decoded and there are no clicks.
 
+## IQ output to CW Skimmer, HDSDR… (SDR IQ OUT)
+
+CWKey can pass on the IQ of its SDR, so a second program works from the same receiver.
+
+- In ⚙ › Radio › «SDR IQ OUT» choose the **Input** side of a virtual audio cable (VAC, VB-Cable); in the other program choose the **Output** side of the same cable. Left is I, right is Q; «swapped» exchanges them if the frequencies are mirrored.
+- In Windows set both sides of the cable to the skimmer bandwidth (for example 24 bit, 192000 Hz). If the cable runs at a lower rate, only the central part goes out. The output works while the skimmer is on.
+- **IQ centre** (RSP direct and TRX-duo):
+  - no tick: the SDR follows the radio, away from the DC line, and moves only when the VFO leaves the band;
+  - **exactly on the VFO**: the centre is always the frequency shown by the radio;
+  - **fixed**: the SDR stays on the frequency you type, as a fixed LO for the other program.
+
+## Callsigns and the Trust filter
+
+- **Confirmed or not**: a callsign is confirmed when the station sends it twice, or once after DE, CQ, TEST or DX if it is a known one. Until then it is shown with **?**, is not spotted, and a double-click does not put it in the callsign box.
+- **Colours in the decode window**: orange for a callsign in the database or in the LoTW list, green for an unknown one that is repeated in the text. Click either to choose it.
+- **LoTW user list**: downloaded from lotw.arrl.org (about 6 MB) into `Documents\CWKey` and checked again after 7 days. Stations active there in the last 10 years are recognised when read exactly as they are; the list is never used to guess or correct a callsign. It can be turned off in ⚙, next to «Callsign database».
+- **Trust** hides rows with no confirmed callsign and no readable text; clearly read QSOs stay visible even without a callsign. The skimmer bar shows how many signals are hidden, and the tooltip of the button lists the strongest ones with the reason.
+
 ## Noise reduction with HamNoise (NR)
 
 [HamNoise](https://github.com/e04/HamNoise) by e04 (the author of DeepCW, MIT licence) is a neural network that removes noise from amateur radio audio. CWKey includes **HamNoise v3.1 with its CW model** and runs it locally on the PC, with no internet and no cloud.
@@ -181,7 +201,7 @@ sunkey-cli rsp-test --freq 14040000                    test the SDRplay RSP
 ## Building
 
 ```
-dotnet test                                              # over 260 tests, with simulated radios
+dotnet test                                              # over 400 tests, with simulated radios
 dotnet publish src/HfSunSdr.App -c Release -r win-x64    # Windows build
 ```
 
